@@ -1766,7 +1766,7 @@ with col_main:
                 unsafe_allow_html=True,
             )
 
-           if total_pages_count > 0:
+            if total_pages_count > 0:
                 with st.container(key='card_hpp'):
                     render_production(config, size, paper, qty, color, bw, r)
 
@@ -1804,6 +1804,7 @@ with col_main:
                 ), special_discount_pct, qty, config['dp'])) if total_pages_count > 0 else None
                 render_comparison(geometry_report, size_options, orientation, size, price_for_size,
                                   adjustment_fee, config['dp'], method)
+
 
 
 
