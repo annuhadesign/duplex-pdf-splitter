@@ -50,7 +50,7 @@ def edit_costs(config, version):
 def render_production(config, size, paper, qty, color, bw, result, *, show_title=True):
     if show_title:
         st.subheader('HPP & Laba Cetak')
-    st.caption(f'Internal admin · {size} · {paper} · {qty:,} eks'.replace(',', '.'))
+    st.caption(f'Rincian biaya produksi · {size} · {paper} · {qty:,} eks'.replace(',', '.'))
     st.caption('Pendapatan memakai subtotal cetak setelah diskon. HPP dihitung dari halaman cetak akhir; '
                'toner warna tetap per halaman, termasuk saat tarif jual memakai cakupan warna.')
     try:
