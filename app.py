@@ -1766,7 +1766,7 @@ with col_main:
                 unsafe_allow_html=True,
             )
 
-            if admin and total_pages_count > 0:
+           if total_pages_count > 0:
                 with st.container(key='card_hpp'):
                     render_production(config, size, paper, qty, color, bw, r)
 
