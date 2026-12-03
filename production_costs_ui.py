@@ -1,4 +1,4 @@
-"""Tampilan HPP. Pemanggil wajib memeriksa hak admin di server."""
+"""Tampilan HPP untuk pengguna kalkulator; pengubahan biaya tetap khusus admin."""
 import streamlit as st
 from print_documents import with_special_discount
 from engine import format_rupiah as rp
@@ -113,4 +113,5 @@ def render_simulation(draft, calculate):
     st.caption(f'Diskon isi {result["discount"]}% · diskon finishing jual {result["finishing_discount"]}% · '
                'Simulasi memakai tarif warna penuh. Cakupan warna mengikuti hasil aktual di menu Analisis PDF.')
     render_production(draft, size, paper, qty, color, bw, result, show_title=False)
+
 
