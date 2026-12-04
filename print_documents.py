@@ -58,40 +58,169 @@ def safe_filename(title):
     return re.sub(r'[^\w .-]', '_', title, flags=re.UNICODE).strip(' .')[:100] or 'Cetak'
 
 
+SHIPPING_VENDORS = [
+    'Belum dipilih', 'LION Parcel', 'J&T Express', 'Baraka', 'J&T Cargo',
+    'JNE', 'Pos Indonesia', 'Wahana', 'SiCepat', 'Anteraja',
+    'Travel', 'Ambil sendiri', 'Lainnya',
+]
+PAYMENT_SCHEMES = ['DP lalu pelunasan', 'Bayar penuh di awal']
+
+
+def _amount(value, label):
+    """Nominal rupiah utuh; menolak angka negatif, pecahan, NaN dan infinity."""
+    try:
+        number = Decimal(str(value))
+    except (InvalidOperation, ValueError) as exc:
+        raise ValueError(f'{label} harus berupa nominal rupiah minimal 0.') from exc
+    if not number.is_finite() or number < 0 or number != number.to_integral_value():
+        raise ValueError(f'{label} harus berupa nominal rupiah utuh minimal 0.')
+    return int(number)
+
+
+def invoice_totals(result, dp_percent, *, shipping_fee=None, extra_fee=0, paid=0):
+    """Hitung tagihan tanpa mengubah hasil cetak yang dipakai panel HPP.
+
+    None berarti ongkir belum diketahui; 0 berarti ongkir sudah diketahui Rp0.
+    Penyesuaian berkas sudah termasuk result['total'], sehingga tidak ditambah lagi.
+    DP dihitung dari layanan dan biaya lain-lain, tanpa ongkir.
+    """
+    extra = _amount(extra_fee, 'Biaya lain-lain')
+    received = _amount(paid, 'Pembayaran diterima')
+    known = shipping_fee is not None
+    shipping = _amount(shipping_fee, 'Ongkir') if known else 0
+    service_total = _amount(result['total'], 'Total cetak') + extra
+    try:
+        percent = Decimal(str(dp_percent))
+    except InvalidOperation as exc:
+        raise ValueError('Persentase DP harus 0–100%.') from exc
+    if not percent.is_finite() or not 0 <= percent <= 100:
+        raise ValueError('Persentase DP harus 0–100%.')
+    minimum_dp = int((Decimal(service_total) * percent / 100).to_integral_value(rounding=ROUND_CEILING))
+    total = service_total + shipping
+    return {
+        'service_total': service_total, 'shipping_known': known, 'shipping': shipping,
+        'extra': extra, 'total': total, 'minimum_dp': minimum_dp, 'paid': received,
+        'balance': max(0, total - received), 'excess': max(0, received - total),
+        'dp_due': max(0, minimum_dp - received),
+        'settled': known and received >= total,
+    }
+
+
 def build_documents(*, title, customer, version, size, paper, mode, binding,
                     qty, color, bw, result, dp_percent, paid=0, notes='',
-                    preflight_status=None, full_color=False):
+                    preflight_status=None, full_color=False, service='',
+                    address='', shipping_vendor='', shipping_fee=None,
+                    extra_fee=0, extra_note='', payment_scheme='DP lalu pelunasan'):
+    """Teks identik untuk pratinjau, salin WhatsApp, dan unduhan TXT."""
+    if payment_scheme not in PAYMENT_SCHEMES:
+        raise ValueError('Skema pembayaran tidak dikenali.')
     r = result
-    shared = [f'Pemesan: {customer.strip() or "Belum diisi"}', f'Judul: {title}',
-              f'Spesifikasi: {size} | {paper} | {mode} | {binding}',
-              f'Isi: {color} halaman warna + {bw} halaman BW', f'Jumlah: {qty} eksemplar']
-    if full_color:
-        shared += [f'Full Colour proporsional: cakupan rata-rata {r["avg_toner_pct"]}%',
-                   f'Tarif efektif isi sebelum diskon khusus: {rupiah(r["avg_page_rate"])}/halaman'
-                   if r.get('special_discount_pct', 0) > 0 else
-                   f'Tarif efektif: {rupiah(r["avg_page_rate"])}/halaman']
-    if r.get('special_discount_pct', 0) > 0:
-        shared += [f'Harga cetak/eks: {rupiah(r["unit_before_special"])}',
-                   f'Diskon khusus: {r["special_discount_pct"]:g}% ({rupiah(r["special_discount_unit"])}/eks)',
-                   f'Harga setelah diskon/eks: {rupiah(r["unit"])}']
+    bill = invoice_totals(r, dp_percent, shipping_fee=shipping_fee,
+                          extra_fee=extra_fee, paid=paid)
+    dp_label = f'{dp_percent:g}'
+    adjustment = _amount(r.get('adjustment', 0), 'Penyesuaian berkas')
+    other_total = adjustment + bill['extra']
+    other_details = []
+    if adjustment:
+        other_details.append(f'penyesuaian berkas {rupiah(adjustment)}')
+    if bill['extra']:
+        other_details.append(f'{extra_note.strip() or "biaya tambahan"} {rupiah(bill["extra"])}')
+    other_suffix = f' ({"; ".join(other_details)})' if other_details else ''
+    vendor = shipping_vendor.strip()
+    if vendor in ('Belum dipilih', 'Lainnya', ''):
+        vendor = 'Belum ditentukan'
+    shared = [
+        f'Pemesan: {customer.strip() or "Belum diisi"}',
+        f'Layanan: {service.strip() or f"Cetak buku {qty} eksemplar"}', '',
+        f'Judul: {title}', '',
+        f'Spesifikasi: {size} | {paper} | {mode} | {binding}',
+        f'Isi: {color} halaman warna + {bw} halaman BW',
+        f'Jumlah: {qty} eksemplar',
+        f'Harga cetak/eks: {rupiah(r["unit"])}', '',
+        f'Harga Layanan: {rupiah(r["subtotal"])}', '',
+        'Alamat Pengiriman:', address.strip() or 'Belum diisi', '',
+        f'Kurir: {vendor}',
+        f'Estimasi Ongkir & Pack: {rupiah(bill["shipping"]) if bill["shipping_known"] else "Belum dihitung"}',
+        f'Biaya Lain-Lain: {rupiah(other_total)}{other_suffix}', '',
+        '=====================',
+        f'{"TOTAL" if bill["shipping_known"] else "TOTAL SEMENTARA (belum termasuk ongkir)"}: {rupiah(bill["total"])}',
+    ]
+    if bill['shipping_known']:
+        shipping_note = (
+            f'_Total sudah termasuk estimasi ongkir & packing {rupiah(bill["shipping"])}. '
+            'Jika tarif pengiriman berubah, selisihnya akan dikonfirmasikan terlebih dahulu._'
+        )
     else:
-        shared += [f'Harga cetak/eks: {rupiah(r["unit"])}']
-    shared += [f'Subtotal cetak: {rupiah(r["subtotal"])}',
-               f'Penyesuaian berkas (sekali/order): {rupiah(r["adjustment"])}',
-               f'TOTAL: {rupiah(r["total"])}',
-               f'DP disarankan {dp_percent}%: {rupiah(r["dp"])}']
-    context = [f'Pemeriksaan berkas: {preflight_status or "Belum diperiksa (estimasi manual)"}',
-               'Biaya berlaku untuk spesifikasi di atas; ukuran/layout akhir perlu persetujuan produksi.',
-               'Ongkir dan pajak tambahan di luar perhitungan ini, jika berlaku.']
+        shipping_note = '_Harga belum termasuk ongkos kirim. Ongkir akan dikonfirmasikan setelah alamat dan kurir ditentukan._'
+    context = [
+        f'Pemeriksaan berkas: {preflight_status or "Belum diperiksa (estimasi manual)"}',
+        'Biaya berlaku untuk spesifikasi di atas; ukuran/layout akhir perlu persetujuan produksi.',
+    ]
     if notes.strip():
-        context += [f'Catatan: {notes.strip()}']
-    estimate = '\n'.join(['LITNUS PRINTLAB — ESTIMASI BIAYA', '', *shared, '', *context])
-    balance = max(0, r['total'] - paid)
-    payments = [f'Pembayaran diterima: {rupiah(paid)}', f'Sisa tagihan: {rupiah(balance)}']
-    if paid > r['total']:
-        payments += [f'Kelebihan pembayaran: {rupiah(paid - r["total"])}']
-    invoice = '\n'.join(['LITNUS PRINTLAB — NOTA TAGIHAN CETAK', '', *shared, *payments, '',
-                         'Rekening PT Literasi Nusantara Abadi Grup:',
-                         'Mandiri: 144-00-2306065-7', 'BCA: 117-737-3737', '', *context])
-    return estimate, invoice
+        context.append(f'Catatan: {notes.strip()}')
+    context += [shipping_note, '_Pajak tambahan di luar perhitungan ini, jika berlaku._']
+    estimate_payment = (
+        [f'DP minimal {dp_label}%: {rupiah(bill["minimum_dp"])} (di luar ongkir)',
+         'Ongkir dibayar saat pelunasan.']
+        if payment_scheme == PAYMENT_SCHEMES[0]
+        else [f'Pembayaran penuh di awal: {rupiah(bill["total"])}'
+              + (' (belum termasuk ongkir)' if not bill['shipping_known'] else '')]
+    )
+    estimate = '\n'.join(['*Estimasi Pemesanan*', '', *shared, *estimate_payment, '', *context])
 
+    dp_scheme = payment_scheme == PAYMENT_SCHEMES[0]
+    service_paid = not bill['shipping_known'] and bill['balance'] == 0
+    if bill['settled']:
+        heading = '*Invoice Pemesanan — Lunas*'
+    elif service_paid:
+        heading = '*Invoice Pemesanan — Menunggu Ongkir*'
+    elif dp_scheme:
+        heading = '*Invoice Pemesanan — Pelunasan*' if bill['paid'] > 0 and not bill['dp_due'] else '*Invoice Pemesanan — Pembayaran DP*'
+    else:
+        heading = '*Invoice Pemesanan — Pembayaran Penuh*'
+
+    payments = []
+    if dp_scheme:
+        payments += [f'DP minimal {dp_label}%: {rupiah(bill["minimum_dp"])} (di luar ongkir)']
+        received_label = 'DP/pembayaran diterima'
+    else:
+        received_label = 'Pembayaran diterima'
+    payments += [f'{received_label}: {rupiah(bill["paid"])}', '-----------------------------']
+    balance_label = 'Kurang Bayar' if bill['shipping_known'] else 'Kurang Bayar (di luar ongkir)'
+    payments.append(f'*{balance_label}: {rupiah(bill["balance"])}*')
+    if bill['excess']:
+        excess_label = 'Kelebihan pembayaran' if bill['shipping_known'] else 'Saldo pembayaran untuk ongkir/konfirmasi'
+        payments.append(f'{excess_label}: {rupiah(bill["excess"])}')
+
+    bank = [
+        '• 144-00-2306065-7 Mandiri a/n PT Literasi Nusantara Abadi Grup',
+        '• 117-737-3737 BCA a/n PT Literasi Nusantara Abadi Grup',
+    ]
+    if bill['settled']:
+        message = ['*Status: LUNAS*', 'Terima kasih, pembayaran telah diterima.',
+                   'Pesanan diproses sesuai kesiapan berkas dan jadwal produksi.']
+    elif service_paid:
+        message = ['*Biaya layanan sudah lunas; ongkir belum dihitung.*',
+                   'Biaya pengiriman akan dikonfirmasikan sebelum pesanan dikirim.']
+    elif dp_scheme and bill['dp_due'] > 0:
+        request = (
+            f'Mohon membayar *DP minimal {dp_label}% sebesar {rupiah(bill["dp_due"])}* sebelum pesanan kami proses, ke rekening berikut:'
+            if not bill['paid'] else
+            f'Mohon melengkapi DP sebesar *{rupiah(bill["dp_due"])}* agar mencapai minimal {dp_label}%, ke rekening berikut:'
+        )
+        message = [request, '', *bank, '',
+                   'Pesanan masuk ke proses produksi setelah berkas siap cetak disetujui dan bukti transfer diterima.',
+                   'Sisa pembayaran dan ongkir dilunasi sebelum pesanan dikirim.']
+    else:
+        request = (
+            f'Mohon melunasi sisa tagihan sebesar *{rupiah(bill["balance"])}* ke rekening berikut:'
+            if dp_scheme else
+            f'Mohon melakukan pembayaran {"sisa tagihan" if bill["paid"] else "penuh"} sebesar *{rupiah(bill["balance"])}* sebelum pesanan kami proses, ke rekening berikut:'
+        )
+        message = [request, '', *bank, '', 'Mohon kirimkan bukti transfer setelah pembayaran.']
+        if dp_scheme:
+            message += ['Pelunasan diperlukan sebelum pesanan dikirim.']
+        else:
+            message += ['Pesanan masuk ke proses produksi setelah berkas siap cetak disetujui dan bukti transfer diterima.']
+    invoice = '\n'.join([heading, '', *shared, *payments, '', *message, '', 'Terima kasih 🙏😊', '', *context])
+    return estimate, invoice

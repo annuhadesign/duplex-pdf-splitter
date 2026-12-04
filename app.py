@@ -22,7 +22,8 @@ from preflight_ui import (
     CSS as PREFLIGHT_CSS, MENU_LABELS, MENU_HELP, info_html,
     inspect_cached, render_report, render_comparison,
 )
-from print_documents import build_documents, safe_filename, with_adjustment, with_special_discount
+from print_documents import (build_documents, safe_filename, with_adjustment, with_special_discount,
+                             invoice_totals, SHIPPING_VENDORS, PAYMENT_SCHEMES)
 from text_export import render_text_export
 from production_costs import COST_KEY
 from production_costs_ui import edit_costs, render_production, render_simulation
@@ -1756,15 +1757,10 @@ with col_main:
             stat_label_1 = 'CAKUPAN WARNA' if full_color_complexity_mode else 'RASIO WARNA'
             stat_val_1 = f'{r["avg_toner_pct"]}%' if full_color_complexity_mode else f'{color_ratio_pct}%'
 
-            st.markdown(
-                f'<div class="stat-grid-4">'
-                f'<div class="stat-glass-box"><div class="stat-badge purple">{svg_pie}</div><div class="stat-meta"><span class="stat-meta-label">{stat_label_1}</span><span class="stat-meta-val">{stat_val_1}</span></div></div>'
-                f'<div class="stat-glass-box"><div class="stat-badge pink">{svg_tag}</div><div class="stat-meta"><span class="stat-meta-label">TOTAL TAGIHAN</span><span class="stat-meta-val" style="font-size: 1.18rem;">{rp(r["total"])}</span></div></div>'
-                f'<div class="stat-glass-box"><div class="stat-badge orange">{svg_wallet}</div><div class="stat-meta"><span class="stat-meta-label">DP ({config["dp"]}%)</span><span class="stat-meta-val" style="font-size: 1.18rem;">{rp(r["dp"])}</span></div></div>'
-                f'<div class="stat-glass-box"><div class="stat-badge teal">{svg_star}</div><div class="stat-meta"><span class="stat-meta-label">HARGA / EKS</span><span class="stat-meta-val" style="font-size: 1.18rem;">{rp(r["unit"])}</span></div></div>'
-                f'</div>',
-                unsafe_allow_html=True,
-            )
+            # Isi ringkasan setelah membaca kolom pengiriman agar total selalu sinkron.
+            invoice_stats = st.empty()
+            bill = invoice_totals(r, config['dp'])
+            payment_scheme = PAYMENT_SCHEMES[0]
 
             if total_pages_count > 0:
                 with st.container(key='card_hpp'):
@@ -1774,16 +1770,61 @@ with col_main:
                 with st.container(key='card_documents'):
                     st.subheader('Estimasi & nota')
                     customer = draft_widget(st.text_input, 'customer', 'Nama pemesan', value='', placeholder='Nama pelanggan / instansi')
+                    service = draft_widget(st.text_input, 'invoice_service', 'Layanan (opsional)', value='',
+                                           placeholder='Otomatis: Cetak buku sesuai jumlah eksemplar')
+                    payment_scheme = draft_widget(
+                        st.selectbox, 'payment_scheme', 'Skema pembayaran', options=PAYMENT_SCHEMES,
+                        format_func=lambda value: f'DP {config["dp"]}% lalu pelunasan' if value == PAYMENT_SCHEMES[0] else value,
+                    )
+                    with st.expander('Alamat, kurir & estimasi ongkir', expanded=True):
+                        address = draft_widget(st.text_area, 'shipping_address', 'Alamat pengiriman', value='', height=90,
+                                               placeholder='Nama jalan, nomor rumah, desa/kelurahan, kecamatan, kota/kabupaten')
+                        vendor_choice = draft_widget(st.selectbox, 'shipping_vendor', 'Vendor kurir', options=SHIPPING_VENDORS)
+                        shipping_vendor = vendor_choice
+                        if vendor_choice == 'Lainnya':
+                            shipping_vendor = draft_widget(st.text_input, 'shipping_vendor_other', 'Nama kurir lainnya', value='')
+                        shipping_known = draft_widget(st.checkbox, 'shipping_known', 'Estimasi ongkir & packing sudah diketahui', value=False)
+                        shipping_value = draft_widget(
+                            st.number_input, 'shipping_fee', 'Estimasi ongkir & packing (Rp)',
+                            min_value=0, value=0, step=1000, disabled=not shipping_known,
+                            help='Isi tarif secara manual. Rp0 hanya dipakai jika ongkir gratis atau ambil sendiri.',
+                        )
+                        shipping_fee = shipping_value if shipping_known else None
+                        st.caption('Ongkir belum dihitung otomatis dari alamat. Isi nominal yang sudah diperoleh dari kurir.')
+                        if shipping_known and not address.strip() and vendor_choice != 'Ambil sendiri':
+                            st.info('Alamat pengiriman belum diisi. Lengkapi sebelum mengirim invoice kepada pelanggan.')
+                    with st.expander('Biaya lain-lain'):
+                        if r['adjustment']:
+                            st.caption(f'Penyesuaian berkas {rp(r["adjustment"])} sudah masuk tagihan; jangan dimasukkan ulang.')
+                        extra_fee = draft_widget(st.number_input, 'invoice_extra_fee', 'Biaya tambahan lainnya (Rp)',
+                                                 min_value=0, value=0, step=1000,
+                                                 help='Di luar penyesuaian berkas dan ongkir yang sudah dicatat.')
+                        extra_note = draft_widget(st.text_input, 'invoice_extra_note', 'Keterangan biaya tambahan', value='',
+                                                  placeholder='Contoh: layanan tambahan')
                     paid = draft_widget(st.number_input, 'paid', 'Pembayaran yang sudah diterima (Rp)', min_value=0, value=0, step=1000,
-                                        help='Isi pembayaran aktual. Persentase DP hanya saran, tidak otomatis dianggap lunas.')
+                                        help='Isi total pembayaran aktual yang diterima, termasuk DP dan pelunasan. Memilih skema tidak menandai lunas otomatis.')
                     notes = draft_widget(st.text_area, 'document_notes', 'Catatan untuk pelanggan', value='', height=80)
-                    if paid > r['total']:
-                        st.info(f'Kelebihan pembayaran {rp(paid - r["total"])} akan dicantumkan dalam nota.')
+                    bill = invoice_totals(r, config['dp'], shipping_fee=shipping_fee, extra_fee=extra_fee, paid=paid)
+                    if payment_scheme == PAYMENT_SCHEMES[0]:
+                        st.caption(f'DP minimal {config["dp"]}%: {rp(bill["minimum_dp"])} dari layanan dan biaya lain-lain, tanpa ongkir. Ongkir dibayar saat pelunasan.')
+                    if not bill['shipping_known']:
+                        st.info('Ongkir belum dihitung. Total dan sisa tagihan sementara belum termasuk ongkir.')
+                    if bill['settled']:
+                        st.success('LUNAS — seluruh nominal tagihan saat ini sudah dibayar.')
+                    elif bill['balance'] == 0:
+                        st.info('Biaya layanan sudah dibayar; menunggu perhitungan ongkir.')
+                    else:
+                        st.caption(f'Sisa tagihan: {rp(bill["balance"])}')
+                    if bill['excess']:
+                        excess_label = 'Kelebihan pembayaran' if bill['shipping_known'] else 'Saldo pembayaran untuk ongkir/konfirmasi'
+                        st.info(f'{excess_label}: {rp(bill["excess"])}.')
                     receipt, invoice = build_documents(
                         title=title, customer=customer, version=version, size=print_size_label, paper=paper,
                         mode=mode, binding=binding, qty=qty, color=color, bw=bw, result=r, dp_percent=config['dp'],
                         paid=paid, notes=notes, preflight_status=preflight_result['status'] if preflight_result else None,
-                        full_color=full_color_complexity_mode,
+                        full_color=full_color_complexity_mode, service=service, address=address,
+                        shipping_vendor=shipping_vendor, shipping_fee=shipping_fee,
+                        extra_fee=extra_fee, extra_note=extra_note, payment_scheme=payment_scheme,
                     )
                     document_kind = render_text_export(receipt, invoice, safe_filename(title), key=f'documents:{method}')
                     is_invoice = document_kind == 'invoice'
@@ -1793,6 +1834,20 @@ with col_main:
                         f'{"Nota" if is_invoice else "Estimasi"}_{safe_filename(title)}.txt',
                         'text/plain; charset=utf-8', key=f'download-document:{method}', use_container_width=True,
                     )
+
+            invoice_total_label = 'TOTAL TAGIHAN' if bill['shipping_known'] else 'TOTAL SEMENTARA'
+            invoice_payment_label = f'DP MIN. ({config["dp"]}%)' if payment_scheme == PAYMENT_SCHEMES[0] else 'KURANG BAYAR'
+            invoice_payment_amount = bill['minimum_dp'] if payment_scheme == PAYMENT_SCHEMES[0] else bill['balance']
+            invoice_stats.markdown(
+                f'<div class="stat-grid-4">'
+                f'<div class="stat-glass-box"><div class="stat-badge purple">{svg_pie}</div><div class="stat-meta"><span class="stat-meta-label">{stat_label_1}</span><span class="stat-meta-val">{stat_val_1}</span></div></div>'
+                f'<div class="stat-glass-box"><div class="stat-badge pink">{svg_tag}</div><div class="stat-meta"><span class="stat-meta-label">{invoice_total_label}</span><span class="stat-meta-val" style="font-size: 1.18rem;">{rp(bill["total"])}</span></div></div>'
+                f'<div class="stat-glass-box"><div class="stat-badge orange">{svg_wallet}</div><div class="stat-meta"><span class="stat-meta-label">{invoice_payment_label}</span><span class="stat-meta-val" style="font-size: 1.18rem;">{rp(invoice_payment_amount)}</span></div></div>'
+                f'<div class="stat-glass-box"><div class="stat-badge teal">{svg_star}</div><div class="stat-meta"><span class="stat-meta-label">HARGA / EKS</span><span class="stat-meta-val" style="font-size: 1.18rem;">{rp(r["unit"])}</span></div></div>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
+
 
             render_quote_card(screen)
 
@@ -1804,6 +1859,7 @@ with col_main:
                 ), special_discount_pct, qty, config['dp'])) if total_pages_count > 0 else None
                 render_comparison(geometry_report, size_options, orientation, size, price_for_size,
                                   adjustment_fee, config['dp'], method)
+
 
 
 
