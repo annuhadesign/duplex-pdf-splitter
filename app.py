@@ -30,7 +30,8 @@ from text_export import render_text_export
 from quantity_offers import render_quantity_offers
 from pricing import PRICING_KEY, get_policy, validate_pricing, calculate_margin, ROUTE_LABELS
 from production_costs import COST_KEY
-from production_costs_ui import edit_costs, render_production, render_simulation
+from production_costs_ui import (edit_costs, render_production, render_simulation,
+                                 render_content_volume_prices)
 
 BRAND_ASSETS = Path(__file__).resolve().parent / 'assets'
 
@@ -1672,12 +1673,6 @@ with col_main:
             payment_scheme = PAYMENT_SCHEMES[0]
 
             if total_pages_count > 0:
-                with st.container(key='card_hpp'):
-                    render_production(config, size, paper, qty, color, bw, r,
-                                      page_coverage=page_toner_pcts if page_toner_pcts else None,
-                                      color_pages=None if full_color_complexity_mode else colors)
-
-            if total_pages_count > 0:
                 with st.container(key='card_documents'):
                     st.subheader('Estimasi & nota')
                     customer = draft_widget(st.text_input, 'customer', 'Nama pemesan', value='', placeholder='Nama pelanggan / instansi')
@@ -1763,12 +1758,20 @@ with col_main:
             render_quote_card(screen)
 
         if total_pages_count > 0:
+            render_content_volume_prices(r, total_pages_count, config['dp'])
             render_quantity_offers(
                 config, r, title=title,
                 specification=(f'{print_size_label} | {paper} | {mode} | {binding} | '
                                f'{color} hlm mesin warna + {bw} hlm mesin BW'),
                 qty=qty, special_discount=special_discount_pct, key=method,
             )
+
+        if total_pages_count > 0:
+            with st.expander('Lihat rincian HPP, harga jual & laba cetak', expanded=False):
+                with st.container(key='card_hpp'):
+                    render_production(config, size, paper, qty, color, bw, r,
+                                      page_coverage=page_toner_pcts if page_toner_pcts else None,
+                                      color_pages=None if full_color_complexity_mode else colors)
 
         if geometry_report:
             with col_left:

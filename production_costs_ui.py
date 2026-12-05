@@ -70,8 +70,8 @@ def detailed_rupiah(value):
 def page_cost_breakdown(config, size, paper, total_pages, hpp, result):
     """Alokasi biaya/harga dasar untuk UI, tidak mengubah harga atau dokumen.
 
-    Semua angka per halaman memakai pembagi jumlah halaman dalam SATU buku.
-    Finishing tetap dibebankan sekali per buku. Nilai jual komponen isi mengikuti
+    Semua angka per halaman hanya mencakup kertas dan toner dalam SATU buku.
+    Finishing tidak dialokasikan ke halaman. Nilai jual komponen isi mengikuti
     proporsi HPP terhadap harga isi yang sudah dihitung mesin pricing, sehingga
     pengali simplex dan target margin tetap konsisten dengan hasil pesanan.
     """
@@ -88,13 +88,10 @@ def page_cost_breakdown(config, size, paper, total_pages, hpp, result):
     content_sale = Decimal(str(result['content_price']))
     paper_sale = content_sale * paper_cost / content_cost if content_cost else Decimal(0)
     toner_sale = content_sale - paper_sale
-    finish_sale = Decimal(str(result['finishing']))
     parts = [
         ('paper', 'Kertas isi', paper_cost, paper_sale),
         ('toner', 'Toner isi', toner_cost, toner_sale),
-        ('content', 'Subtotal isi: kertas + toner', content_cost, content_sale),
-        ('finishing', 'Finishing — alokasi per halaman', finish_cost, finish_sale),
-        ('book', 'Isi + finishing sebelum pembulatan/diskon', book_cost, content_sale + finish_sale),
+        ('content', 'Subtotal isi', content_cost, content_sale),
     ]
     return [{'key': key, 'label': label, 'hpp_page': cost / pages, 'sale_page': sale / pages,
              'hpp_book': cost, 'sale_book': sale} for key, label, cost, sale in parts]
@@ -104,29 +101,23 @@ def render_page_cost_details(config, size, paper, total_pages, hpp, result):
     parts = page_cost_breakdown(config, size, paper, total_pages, hpp, result)
     if not parts:
         return
-    st.markdown('**Rincian HPP & Harga Jual per Halaman**')
+    st.markdown('**Rincian HPP & Harga Jual Isi per Halaman**')
     st.caption(f'Rata-rata dari {total_pages} halaman dalam satu buku. Harga jual dasar '
                f'memakai target margin {result["target_margin_pct"]:g}% dan pengali harga yang berlaku, '
                'sebelum pembulatan dan diskon.')
     st.dataframe([
         {'Komponen': part['label'], 'HPP / hlm': detailed_rupiah(part['hpp_page']),
-         'Harga jual / hlm': detailed_rupiah(part['sale_page'])}
+         'Jual / hlm': detailed_rupiah(part['sale_page'])}
         for part in parts
     ], hide_index=True, use_container_width=True)
     content = next(part for part in parts if part['key'] == 'content')
-    finish = next(part for part in parts if part['key'] == 'finishing')
     st.markdown(f'**Harga jual isi rata-rata: {detailed_rupiah(content["sale_page"])}/hlm**, '
-                'sebelum finishing, pembulatan dan diskon.')
-    st.caption(f'Finishing tetap sekali per buku: HPP {detailed_rupiah(finish["hpp_book"])} '
-               f'dan harga jual dasar {detailed_rupiah(finish["sale_book"])}. '
-               'Pembagian finishing per halaman hanya untuk pembanding, bukan biaya tambahan.')
+                'hanya kertas + toner, sebelum pembulatan dan diskon.')
+    st.caption('Harga per halaman = harga kertas isi + harga toner isi. '
+               'Finishing ditampilkan terpisah per buku pada Rincian Harga Jual Cetak di bawah.')
     st.caption('Kertas dan toner pada kolom harga jual menunjukkan pembagian harga isi, '
                'bukan tarif yang ditagihkan terpisah. Pada cetak campuran, rata-rata mencakup '
                'seluruh halaman kedua mesin. Tampilan dibulatkan dua desimal; perhitungan tetap memakai nilai presisi.')
-    final_average = Decimal(str(result['unit'])) / Decimal(str(total_pages))
-    st.info(f'Harga buku akhir {rp(result["unit"])} ÷ {total_pages} halaman = '
-            f'{detailed_rupiah(final_average)}/hlm. Angka ini sudah termasuk finishing, pembulatan '
-            'dan diskon yang diterapkan; belum termasuk ongkir atau biaya tambahan.')
 
 
 def render_sale_details(result, qty):
@@ -148,6 +139,48 @@ def render_sale_details(result, qty):
                  hide_index=True, use_container_width=True)
     st.caption('Harga finishing di atas sudah termasuk dalam harga per eks. Diskon oplah dan diskon khusus '
                'memotong harga cetak lengkap; rincian finishing tidak dicantumkan terpisah di nota pelanggan.')
+
+
+def content_volume_prices(result, total_pages, dp_percent):
+    """Alokasi diskon oplah aktual ke isi, tanpa finishing/pembulatan buku.
+
+    Retensi diambil dari nominal diskon yang benar-benar berlaku, termasuk
+    pembatasan harga minimum, bukan persentase jenjang yang mungkin dibatasi.
+    Tidak mengubah tagihan atau menghitung ulang PDF.
+    """
+    if total_pages <= 0 or result.get('pricing_model') != 'hpp_margin':
+        return []
+    base = Decimal(str(result['content_price'])) / Decimal(str(total_pages))
+    rows = []
+    for qty in (1, 100, 500, 1000):
+        quote = with_special_discount(result, 0, qty, dp_percent)
+        normal = Decimal(str(quote['unit_normal']))
+        retained = Decimal(str(quote['unit_after_volume'])) / normal if normal else Decimal(1)
+        after = base * retained
+        rows.append({'qty': qty, 'before': base, 'after': after,
+                     'saving': base - after, 'discount_pct': (1 - retained) * 100,
+                     'capped': quote['volume_discount_capped']})
+    return rows
+
+
+def render_content_volume_prices(result, total_pages, dp_percent):
+    rows = content_volume_prices(result, total_pages, dp_percent)
+    if not rows:
+        return
+    st.subheader('Harga Isi per Halaman Setelah Diskon Oplah')
+    st.caption(f'Harga isi dasar {detailed_rupiah(rows[0]["before"])}/hlm = kertas + toner. '
+               f'Rata-rata dari {total_pages} halaman; finishing tetap dihitung terpisah per buku.')
+    st.dataframe([
+        {'Jumlah (eks)': row['qty'], 'Diskon oplah aktual': f'{row["discount_pct"]:.2f}%',
+         'Harga isi / hlm': detailed_rupiah(row['after']),
+         'Hemat / hlm': detailed_rupiah(row['saving'])}
+        for row in rows
+    ], hide_index=True, use_container_width=True)
+    st.caption('Harga isi setelah diskon = harga isi dasar × (1 − diskon oplah aktual). '
+               'Rincian ini belum memasukkan pembulatan harga buku atau diskon khusus. '
+               'Nilai ditampilkan dua desimal; harga per buku tetap mengikuti perhitungan lengkap pada penawaran.')
+    if any(row['capped'] for row in rows):
+        st.info('Sebagian diskon oplah dibatasi harga minimum aman; tabel memakai potongan aktual yang diizinkan.')
 
 
 def render_production(config, size, paper, qty, color, bw, result, *, show_title=True, page_coverage=None, color_pages=None):
