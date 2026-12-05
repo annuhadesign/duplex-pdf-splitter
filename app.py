@@ -1018,6 +1018,16 @@ iframe[title="pdf_reader.litnus_pdf_reader"] {border:0!important;border-radius:1
  .st-key-result_navigation [role="tab"]:not([role="tabpanel"] [role="tab"]) p{font-size:.7rem!important;overflow-wrap:normal!important;word-break:normal!important;}
 }
 
+/* Reserve one visible reading area while iframe panels negotiate their height. */
+.st-key-result_navigation [role="tabpanel"]{
+ min-height:calc(var(--canvas-height) - 2 * var(--canvas-inset) - 4rem)!important;
+}
+.st-key-canvas_main{overflow-anchor:none!important;}
+@media(max-width:900px){
+ .st-key-result_navigation [role="tabpanel"]{min-height:calc(100dvh - 5rem)!important;}
+ [data-testid="stMain"],.main{overflow-anchor:none!important;}
+}
+
 </style>''', unsafe_allow_html=True)
 
 
