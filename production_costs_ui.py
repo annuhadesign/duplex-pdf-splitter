@@ -1,3 +1,4 @@
+from display_formats import decimal_one
 """Tampilan HPP untuk pengguna kalkulator; pengubahan biaya tetap khusus admin."""
 import streamlit as st
 from decimal import Decimal
@@ -206,11 +207,11 @@ def render_production(config, size, paper, qty, color, bw, result, *, show_title
 
     if page_coverage is not None and hpp['coverage_rate'] is not None and hpp['c70_pages']:
         rate_text = f"{hpp['coverage_rate']:,.2f}".replace(',', '_').replace('.', ',').replace('_', '.')
-        st.caption(f"Cakupan asli {hpp['c70_pages']} halaman warna: {hpp['coverage_sum']:.4f}% "
-                   f"(rata-rata {hpp['coverage_avg']:.2f}%). "
+        st.caption(f"Cakupan asli {hpp['c70_pages']} halaman warna: {decimal_one(hpp['coverage_sum'])}% "
+                   f"(rata-rata {decimal_one(hpp['coverage_avg'])}%). "
                    f"Setelah pembulatan per halaman: {hpp['coverage_pricing_sum']}% "
-                   f"(rata-rata {hpp['coverage_pricing_avg']:.2f}%) = {hpp['coverage_pricing_equivalent']:.4f} halaman penuh. "
-                   f"Toner/eks = Rp {rate_text} × {hpp['coverage_pricing_equivalent']:.4f}. "
+                   f"(rata-rata {decimal_one(hpp['coverage_pricing_avg'])}%) = {decimal_one(hpp['coverage_pricing_equivalent'])} halaman penuh. "
+                   f"Toner/eks = Rp {rate_text} × {decimal_one(hpp['coverage_pricing_equivalent'])}. "
                    'Acuan toner mengikuti luas ukuran jadi terhadap A3; perhitungan memakai nilai presisi.')
         with st.expander('Sebaran level cakupan halaman warna', expanded=False):
             levels = (0, *COVERAGE_LEVELS) if hpp['coverage_level_counts'][0] else COVERAGE_LEVELS

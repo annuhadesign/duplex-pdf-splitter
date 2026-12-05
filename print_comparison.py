@@ -1,3 +1,4 @@
+from display_formats import decimal_one
 """Three print routes share one PDF measurement and the existing price policy."""
 import csv
 import html
@@ -119,8 +120,8 @@ def render_choices(entries, qty, selected, on_select):
                 st.caption(f'Isi {detailed_money(rate)}/hlm · tanpa finishing')
                 production = quote['production']
                 if production.get('c70_pages', 0):
-                    coverage_text = (f'Cakupan asli: {production["coverage_avg"]:.2f}%<br>'
-                                     f'Level rata-rata: {production["coverage_pricing_avg"]:.2f}%')
+                    coverage_text = (f'Cakupan asli: {decimal_one(production["coverage_avg"])}%<br>'
+                                     f'Level rata-rata: {decimal_one(production["coverage_pricing_avg"])}%')
                 else:
                     coverage_text = 'Toner hitam putih<br>Tarif tetap per halaman'
                 st.markdown(f'<div class="route-coverage">{coverage_text}</div>', unsafe_allow_html=True)

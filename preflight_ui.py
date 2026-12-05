@@ -62,7 +62,7 @@ def page_preview(data, number):
 def render_report(result, data, filename, size, key):
     with st.container(key='card_preflight'):
         help_heading('Pemeriksaan berkas',
-                     'Standar bleed: 5 mm di atas, bawah, dan sisi luar; sisi jilid 0 mm. '
+                     'Bleed wajib untuk semua PDF: 5 mm di atas, bawah, dan sisi luar; sisi jilid 0 mm. '
                      'A5: file 153 × 220 mm. Unesco: file 160 × 240 mm. '
                      'Ukuran file standar ini diterima tanpa perubahan skala, termasuk jika TrimBox belum diisi. '
                      'Jika TrimBox sudah menunjukkan ukuran jadi, batas tersebut tetap diperiksa.\n\n'
@@ -73,10 +73,13 @@ def render_report(result, data, filename, size, key):
                     '<small>Pemeriksaan awal; persetujuan naik cetak tetap dari tim produksi.</small></div>', unsafe_allow_html=True)
         target = result['target']
         target_text = f'{target[0]:g} × {target[1]:g} mm' if target else 'dimensi belum dikenali'
-        st.caption(f'Target: {size} · {target_text} · toleransi ukuran ±0,5 mm')
+        st.caption(f'Ukuran jadi: {size} · {target_text} · toleransi ±0,5 mm')
+        if target:
+            st.caption(f'Ukuran file dengan bleed: {target[0] + 5:g} × {target[1] + 10:g} mm')
         st.markdown(f'<div class="pf-summary"><span>{result["count"]} halaman diperiksa</span>'
                     f'<span>{len(result["groups"])} kelompok ukuran/batas</span>'
-                    f'<span>{result["matching"]} sesuai target</span></div>', unsafe_allow_html=True)
+                    f'<span>{result["matching"]} sesuai ukuran jadi</span>'
+                    f'<span>{result["bleed_matching"]} sesuai ukuran & bleed</span></div>', unsafe_allow_html=True)
         for group in result['groups']:
             numbers = page_ranges(group['pages'])
             compact = numbers if len(numbers) < 180 else numbers[:177] + '…'
@@ -142,11 +145,11 @@ def render_comparison(report, sizes, orientation, current_size, calculator, fee,
                 prices = None
                 pricing_error = str(exc)
             scales = [p['scale'] * 100 for p in result['pages']]
-            rows.append({'Ukuran': label, 'Sesuai': f'{result["matching"]}/{result["count"]}',
+            rows.append({'Ukuran': label, 'Sesuai': f'{result["bleed_matching"]}/{result["count"]}',
                          'Skala fit': f'{min(scales):.1f}–{max(scales):.1f}%',
                          'Cetak/eks': rupiah(prices['unit']) if prices else ('Tidak dapat ditagihkan' if pricing_error else 'Menunggu analisis warna'),
                          'Total': rupiah(prices['total']) if prices else '—',
-                         'Keterangan': pricing_error or ''})
+                         'Keterangan': pricing_error or result['status']})
             options.append(((-result['matching'], fit_score(report, target)), label))
         if not options:
             st.info('Dimensi ukuran pada tabel tarif belum dikenali; gunakan format “Nama (lebar x tinggi cm)”.')

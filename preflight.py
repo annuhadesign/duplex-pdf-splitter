@@ -165,7 +165,9 @@ def page_geometry(page, target, bleed=5):
     return (tuple(target) if inferred else (w, h)), inferred
 
 
-def compare_pdf(report, target, required_bleed=0):
+def compare_pdf(report, target, required_bleed=5):
+    # Minimum shop standard applies even to callers carrying an old zero value.
+    required_bleed = max(5, required_bleed)
     checked = []
     for page in report['pages']:
         p = dict(page)
@@ -199,7 +201,7 @@ def compare_pdf(report, target, required_bleed=0):
             issues.append('Batas potong belum dinyatakan (TrimBox kosong)')
         if required_bleed > 0:
             if p['bleed'] is None and not inferred:
-                issues.append('Bleed belum terverifikasi')
+                issues.append('Perlu penambahan bleed: file baru sesuai ukuran jadi' if p['matches'] and _same_size(p['media_mm'], target) else 'Bleed belum terverifikasi; periksa atau tambahkan bleed')
             elif not p['bleed_ok']:
                 issues.append(f'Bleed atas, bawah, atau sisi luar kurang dari {required_bleed:g} mm')
         p['issues'] = issues
@@ -221,11 +223,14 @@ def compare_pdf(report, target, required_bleed=0):
         status = 'Target belum dapat dibandingkan'
     elif any(not p['matches'] for p in checked):
         status = 'Perlu penyesuaian ukuran'
+    elif any(not p['bleed_ok'] for p in checked):
+        status = 'Perlu penambahan bleed'
     elif any(p['issues'] for p in checked):
         status = 'Perlu konfirmasi produksi'
     else:
         status = 'Lolos pemeriksaan ukuran' + (' & bleed' if required_bleed or any(p['bleed_inferred'] for p in checked) else '')
     return {'pages': checked, 'groups': groups, 'reasons': dict(reasons), 'status': status,
+            'bleed_matching': sum(p['matches'] and p['bleed_ok'] and not p['errors'] for p in checked),
             'matching': sum(p['matches'] for p in checked), 'count': len(checked),
             'target': target, 'required_bleed': required_bleed,
             'flagged': [p['number'] for p in checked if p['issues']]}

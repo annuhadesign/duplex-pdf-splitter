@@ -47,12 +47,15 @@ def _static_directory():
 _reader = components.declare_component('litnus_pdf_reader', path=_static_directory())
 
 
-def render_pdf_reader(data, filename, *, key):
+def render_pdf_reader(data, filename, *, key, color_pages=None, bw_pages=None, duplex=True):
     """Retain page/zoom across price edits, reset when the actual PDF changes."""
     _reader(
         pdf_base64=base64.b64encode(data).decode('ascii'),
         document_id=hashlib.sha256(data).hexdigest(),
         filename=Path(filename).name,
+        color_pages=sorted(set(color_pages)) if color_pages is not None else None,
+        bw_pages=sorted(set(bw_pages)) if bw_pages is not None else None,
+        duplex=bool(duplex),
         key=key,
         default=None,
     )

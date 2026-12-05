@@ -1,3 +1,4 @@
+from display_formats import decimal_one, coverage_item
 import copy
 import html
 import os
@@ -603,6 +604,8 @@ div[data-baseweb="input"]:focus-within, div[data-baseweb="select"] > div:focus-w
     stroke: #ffffff !important;
 }
 
+.coverage-item {line-height:2;}
+.coverage-high {background:#fff0c2;color:#713d00;border:1px solid #d2952a;border-radius:6px;padding:3px 6px;font-weight:600;box-decoration-break:clone;-webkit-box-decoration-break:clone;}
 .toner-scroll-box {
     max-height: 220px;
     overflow-y: auto;
@@ -1558,16 +1561,14 @@ with col_main:
 
                 with st.expander('Ukuran akhir, bleed & penyesuaian berkas'):
                     orientation = draft_widget(st.selectbox, 'orientation', 'Orientasi buku', options=['Potret', 'Lanskap'])
-                    edge_print = draft_widget(st.checkbox, 'edge_print', 'Cetak isi sampai tepi', value=False,
-                                              help='Standar 5 mm di atas, bawah, dan sisi luar; sisi jilid 0 mm. A5 termasuk bleed: 153 × 220 mm; Unesco: 160 × 240 mm. Dimensi ini diterima tanpa penyesuaian ukuran. Isi gambar di area bleed tetap diperiksa produksi.')
-                    bleed_mm = draft_widget(st.number_input, 'bleed_mm', 'Bleed atas, bawah & sisi luar (mm)',
-                                            min_value=0.0, max_value=10.0, value=5.0, step=0.5, disabled=not edge_print)
+                    st.markdown('**Bleed standar: 5 mm · atas, bawah & sisi luar**',
+                                help='Wajib untuk pemeriksaan semua PDF. Ukuran file dengan bleed = lebar jadi + 5 mm dan tinggi jadi + 10 mm. A5: 153 × 220 mm; Unesco: 160 × 240 mm. Jika TrimBox tersedia, sistem memeriksa batas potong dan area bleed dokumen. Sisi jilid 0 mm.')
                     has_adjustment = draft_widget(st.checkbox, 'has_adjustment', 'Tambahkan biaya penyesuaian berkas', value=False, help='Tambahkan hanya untuk pekerjaan penyesuaian yang disepakati. File dengan ukuran bleed standar tidak memerlukan biaya penyesuaian ukuran. Biaya sekali per pesanan, bukan per eksemplar.')
                     adjustment_fee = draft_widget(st.number_input, 'adjustment_fee', 'Biaya penyesuaian sekali/order (Rp)',
                                                   min_value=0, value=0, step=1000, disabled=not has_adjustment)
                     if not has_adjustment:
                         adjustment_fee = 0
-                required_bleed = bleed_mm if edge_print else 0
+                required_bleed = 5
                 target_mm = target_dimensions(size)
                 if target_mm and orientation == 'Lanskap':
                     target_mm = target_mm[::-1]
@@ -1754,8 +1755,8 @@ with col_main:
                             st.success(f'{color} halaman dicetak berwarna · {bw} halaman dicetak hitam putih · Harga jual {rp(r["unit"])}/eks')
                         production = r.get('production', {})
                         if production.get('c70_pages', 0):
-                            st.caption(f'Cakupan asli halaman warna rata-rata {production["coverage_avg"]:.2f}% → '
-                                       f'level perhitungan rata-rata {production["coverage_pricing_avg"]:.2f}%. '
+                            st.caption(f'Cakupan asli halaman warna rata-rata {decimal_one(production["coverage_avg"])}% → '
+                                       f'level perhitungan rata-rata {decimal_one(production["coverage_pricing_avg"])}%. '
                                        'Level dibulatkan ke atas per halaman sebelum dijumlahkan. '
                                        f'Target margin dasar {r["target_margin_pct"]:g}%; harga akhir termasuk pembulatan dan diskon khusus.')
 
@@ -1783,7 +1784,7 @@ with col_main:
                 svg_star = icon_svg('<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>', '#ffffff', 24)
 
                 stat_label_1 = 'CAKUPAN ASLI' if full_color_complexity_mode else 'RASIO WARNA'
-                stat_val_1 = f'{r["avg_toner_pct"]}%' if full_color_complexity_mode else f'{color_ratio_pct}%'
+                stat_val_1 = f'{decimal_one(r["avg_toner_pct"])}%' if full_color_complexity_mode else f'{color_ratio_pct}%'
 
                 # Isi ringkasan setelah membaca kolom pengiriman agar total selalu sinkron.
                 invoice_stats = st.empty()
@@ -1917,8 +1918,11 @@ with col_main:
             if geometry_report:
                 from pdf_reader import render_pdf_reader
                 st.subheader('Pratinjau PDF')
-                st.caption('Semua halaman PDF asli. Gunakan panah, nomor halaman, zoom, putar, atau pencarian teks.')
-                render_pdf_reader(data, uploaded[0], key=f'pdf-reader:{method}')
+                st.caption('Dua halaman · pas layar. Gunakan panah untuk berganti tampilan; nomor mengikuti PDF asli.')
+                render_pdf_reader(data, uploaded[0], key=f'pdf-reader:{method}',
+                                  color_pages=colors if selected_route == 'mixed' and job else None,
+                                  bw_pages=blacks if selected_route == 'mixed' and job else None,
+                                  duplex=mode.startswith('Duplex'))
                 with st.expander('Pemeriksaan ukuran & rincian halaman', expanded=False):
                     render_report(preflight_result, data, uploaded[0], print_size_label,
                                   f'{method}:{hashlib.sha256(data).hexdigest()[:12]}')
@@ -1938,8 +1942,7 @@ with col_main:
                         if page_toner_pcts:
                             pricing_levels = r.get('production', {}).get('coverage_pricing_by_page', {})
                             all_toner_items = ', '.join(
-                                f'<b>Hlm {p}:</b> {page_toner_pcts.get(p, 0.0):.4f}%'
-                                + (f' → <b>{pricing_levels[p]}%</b>' if p in pricing_levels else ' · toner hitam putih tetap')
+                                coverage_item(p, page_toner_pcts[p], pricing_levels.get(p))
                                 for p in sorted(page_toner_pcts)
                             )
                             st.markdown(
@@ -1949,10 +1952,11 @@ with col_main:
                                 unsafe_allow_html=True,
                             )
                         if page_toner_pcts:
-                            st.caption(f'Jumlah cakupan asli seluruh halaman: {sum(page_toner_pcts.values()):.4f}% · '
-                                       f'Setara {sum(page_toner_pcts.values()) / 100:.4f} halaman tercetak penuh. '
+                            st.caption(f'Jumlah cakupan asli seluruh halaman: {decimal_one(sum(page_toner_pcts.values()))}% · '
+                                       f'Setara {decimal_one(sum(page_toner_pcts.values()) / 100)} halaman tercetak penuh. '
                                        'Warna, hitam, dan abu-abu dihitung sekali; termasuk bleed yang tercetak.')
-                            st.caption('Halaman warna memakai level 20%, 40%, 60%, 80%, atau 100%; 0% tetap 0%. '
+                            st.caption('Sorotan kuning: cakupan asli di atas 50%. Angka tampilan dibulatkan satu desimal. '
+                                       'Halaman warna memakai level 20%, 40%, 60%, 80%, atau 100%; 0% tetap 0%. '
                                        'Level dihitung dari nilai asli berpresisi penuh, sebelum pembulatan angka tampilan. '
                                        'Toner halaman hitam putih tetap mengikuti tarif admin.')
                         if full_color_complexity_mode:

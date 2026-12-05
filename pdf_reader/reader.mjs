@@ -104,30 +104,71 @@ function resize(){
   if(w>0 && (w!==previousWidth || stageHeight!==previousHeight) && initialized){
     previousWidth=w;previousHeight=stageHeight;
     const number=viewer.currentPageNumber;
-    if(['page-width','page-fit'].includes(viewer.currentScaleValue)) {viewer.currentScaleValue=viewer.currentScaleValue;viewer.scrollPageIntoView({pageNumber:number});}
+    if(zoomMode==='page-fit')fitScreen();
+    else if(zoomMode==='page-width'){viewer.currentScaleValue='page-width';viewer.scrollPageIntoView({pageNumber:number});}
     viewer.update();
   }
 }
+let filterMode='all', filterArgs={}, filteredPages=[], selectionSignature='';
+let zoomMode='page-fit', fitRevision=0, settingFit=false, wheelTime=0;
+function allowedPages(){return filterMode==='all'?null:filteredPages;}
+function groupStart(n){
+ if(viewer.spreadMode===2)return n===1?1:n-n%2;
+ if(viewer.spreadMode===1)return n%2?n:n-1;
+ return n;
+}
+function groupPages(n){
+ const start=groupStart(n);
+ if(viewer.spreadMode===0||(viewer.spreadMode===2&&start===1))return [start];
+ return [start,start+1].filter(p=>p<=documentPDF.numPages);
+}
+function starts(){
+ const pages=allowedPages()||Array.from({length:documentPDF.numPages},(_,i)=>i+1);
+ return [...new Set(pages.map(groupStart))];
+}
+function previewStatus(){
+ if(!documentPDF)return;
+ const detail=filterMode==='all'?'PDF lengkap':`${filterMode==='color'?'Halaman warna':'Halaman hitam putih'} · ${filteredPages.length} halaman termasuk pasangan yang tersedia`;
+ status(`${documentPDF.numPages} halaman PDF asli · ${detail} · Tampilan tidak mengubah file atau harga.`);
+}
 function navigation(){
-  if(!documentPDF)return;
-  el('pageNumber').value=viewer.currentPageNumber;
-  el('prev').disabled=viewer.currentPageNumber<=1;
-  const n=viewer.currentPageNumber;const start=n===1?1:n-n%2;
-  el('next').disabled=viewer.spreadMode===2?(n===1?documentPDF.numPages===1:start+1>=documentPDF.numPages):n>=documentPDF.numPages;
+ if(!documentPDF)return;
+ el('pageNumber').value=viewer.currentPageNumber;
+ const list=starts(), index=list.indexOf(groupStart(viewer.currentPageNumber));
+ el('prev').disabled=index<=0;el('next').disabled=index<0||index>=list.length-1;
+}
+function lockFit(){container.classList.toggle('fit-locked',viewer.scrollMode===3&&zoomMode==='page-fit');}
+async function fitScreen(){
+ if(!initialized||zoomMode!=='page-fit')return;
+ const token=++fitRevision,n=viewer.currentPageNumber,doc=documentPDF;
+ try{
+  const pages=await Promise.all(groupPages(n).map(p=>doc.getPage(p)));
+  if(token!==fitRevision||doc!==documentPDF||zoomMode!=='page-fit')return;
+  const sizes=pages.map(p=>p.getViewport({scale:96/72,rotation:(p.rotate+viewer.pagesRotation)%360}));
+  let width=sizes.reduce((sum,v)=>sum+v.width,0),height=Math.max(...sizes.map(v=>v.height));
+  if(viewer.spreadMode===2&&sizes.length===1)width*=2;
+  const scale=Math.min((container.clientWidth-32-(sizes.length>1?8:0))/width,(container.clientHeight-28)/height);
+  if(scale<=0)return;
+  settingFit=true;viewer.currentScale=scale;settingFit=false;
+  el('zoom').value='page-fit';syncDropdowns();lockFit();scheduleBookSlots();
+  viewer.scrollPageIntoView({pageNumber:n});
+  if(viewer.scrollMode===3){container.scrollTop=0;container.scrollLeft=0;}viewer.update();
+ }catch(error){settingFit=false;if(doc===documentPDF)status('Pratinjau belum dapat disesuaikan ke layar. Coba halaman lain.',true);}
 }
 function go(n){
-  if(!initialized)return;
-  const page=Math.max(1,Math.min(documentPDF.numPages,Math.trunc(Number(n))||1));
-  viewer.scrollPageIntoView({pageNumber:page});navigation();
+ if(!initialized)return;
+ let page=Math.max(1,Math.min(documentPDF.numPages,Math.trunc(Number(n))||1));
+ const allowed=allowedPages();
+ if(allowed&&!allowed.includes(page))page=allowed.find(p=>p>=page)||allowed.at(-1);
+ if(!page)return;
+ viewer.scrollPageIntoView({pageNumber:page});navigation();fitScreen();
 }
 function step(direction){
- const n=viewer.currentPageNumber;
- if(viewer.spreadMode!==2){go(n+direction);return;}
- const start=n===1?1:n-n%2;
- go(direction>0?(start===1?2:start+2):(start<=2?1:start-2));
+ if(!initialized)return;
+ const list=starts(),i=list.indexOf(groupStart(viewer.currentPageNumber));
+ go(list[Math.max(0,Math.min(list.length-1,i+direction))]);
 }
-el('prev').onclick=()=>step(-1);
-el('next').onclick=()=>step(1);
+el('prev').onclick=()=>step(-1);el('next').onclick=()=>step(1);
 function bookSlots(){
  if(viewer.spreadMode!==2)return;
  document.querySelectorAll('#viewer .spread').forEach(spread=>{
@@ -137,19 +178,63 @@ function bookSlots(){
 let bookFrame=0;
 function scheduleBookSlots(){cancelAnimationFrame(bookFrame);bookFrame=requestAnimationFrame(bookSlots);}
 new MutationObserver(scheduleBookSlots).observe(el('viewer'),{childList:true,subtree:true});
-el('spreadMode').onchange=()=>{
- const n=viewer.currentPageNumber;
- viewer.spreadMode=Number(el('spreadMode').value);
+function spreadStyle(){
  el('viewer').classList.toggle('book-spreads',viewer.spreadMode===2);
- viewer.currentScaleValue='page-fit';scheduleBookSlots();go(n);navigation();
+ el('viewer').classList.toggle('duplex-spreads',viewer.spreadMode===1);
+}
+function updateFilterArgs(args){
+ filterArgs=args;
+ const available=Array.isArray(args.color_pages)&&Array.isArray(args.bw_pages);
+ el('previewFilters').hidden=!available;
+ el('filterColor').disabled=!available||!args.color_pages.length;
+ el('filterBW').disabled=!available||!args.bw_pages.length;
+ el('filterNote').textContent=args.duplex?'Termasuk sisi sebaliknya · nomor PDF asli':'Nomor PDF asli · cetak satu sisi';
+ const signature=JSON.stringify([args.color_pages,args.bw_pages,args.duplex]);
+ if(signature!==selectionSignature){selectionSignature=signature;if(initialized)applyFilter(filterMode);}
+}
+function applyFilter(mode){
+ if(!initialized)return;
+ const source=mode==='color'?filterArgs.color_pages:filterArgs.bw_pages;
+ if(mode!=='all'&&(!Array.isArray(source)||!source.length))mode='all';
+ filterMode=mode;
+ const selected=mode==='all'?[]:source.filter(n=>Number.isInteger(n)&&n>=1&&n<=documentPDF.numPages);
+ const pages=new Set(selected);
+ if(filterArgs.duplex)for(const n of selected){const pair=n%2?n+1:n-1;if(pair>=1&&pair<=documentPDF.numPages)pages.add(pair);}
+ filteredPages=[...pages].sort((a,b)=>a-b);
+ if(mode!=='all'&&!filteredPages.length){filterMode='all';mode='all';}
+ el('filterAll').setAttribute('aria-pressed',String(mode==='all'));
+ el('filterColor').setAttribute('aria-pressed',String(mode==='color'));
+ el('filterBW').setAttribute('aria-pressed',String(mode==='bw'));
+ viewer.scrollMode=3;el('scrollMode').value='3';
+ viewer.spreadMode=mode==='all'?2:(filterArgs.duplex?1:0);el('spreadMode').value=String(viewer.spreadMode);
+ el('scrollMode').disabled=mode!=='all';el('spreadMode').disabled=mode!=='all';
+ spreadStyle();zoomMode='page-fit';syncDropdowns();lockFit();
+ go(mode==='all'?viewer.currentPageNumber:filteredPages[0]);previewStatus();resize();
+}
+el('filterAll').onclick=()=>applyFilter('all');el('filterColor').onclick=()=>applyFilter('color');el('filterBW').onclick=()=>applyFilter('bw');
+el('spreadMode').onchange=()=>{
+ const n=viewer.currentPageNumber;viewer.spreadMode=Number(el('spreadMode').value);
+ spreadStyle();zoomMode='page-fit';go(n);navigation();
 };
 el('pageNumber').onchange=()=>go(el('pageNumber').value);
 el('pageNumber').onkeydown=e=>{if(e.key==='Enter'){go(el('pageNumber').value);e.preventDefault();}};
-el('zoom').onchange=()=>{if(el('zoom').value!=='custom'){const n=viewer.currentPageNumber;viewer.currentScaleValue=el('zoom').value;if(['page-fit','page-width'].includes(el('zoom').value))go(n);}};
-function zoomBy(multiplier){viewer.currentScale=Math.max(.25,Math.min(4,viewer.currentScale*multiplier));}
+el('zoom').onchange=()=>{
+ if(el('zoom').value==='custom')return;
+ zoomMode=el('zoom').value;lockFit();
+ if(zoomMode==='page-fit')fitScreen();else viewer.currentScaleValue=zoomMode;
+};
+function zoomBy(multiplier){zoomMode='custom';lockFit();viewer.currentScale=Math.max(.1,Math.min(4,viewer.currentScale*multiplier));}
 el('zoomOut').onclick=()=>zoomBy(1/1.2);el('zoomIn').onclick=()=>zoomBy(1.2);
-el('rotate').onclick=()=>{viewer.pagesRotation=(viewer.pagesRotation+90)%360;};
-el('scrollMode').onchange=()=>{viewer.scrollMode=Number(el('scrollMode').value);scheduleBookSlots();};
+el('rotate').onclick=()=>{viewer.pagesRotation=(viewer.pagesRotation+90)%360;fitScreen();};
+el('scrollMode').onchange=()=>{
+ const n=viewer.currentPageNumber;viewer.scrollMode=Number(el('scrollMode').value);
+ if(viewer.scrollMode===3)zoomMode='page-fit';lockFit();scheduleBookSlots();go(n);
+};
+container.addEventListener('wheel',e=>{
+ if(viewer.scrollMode!==3||zoomMode!=='page-fit'||e.ctrlKey||e.metaKey)return;
+ e.preventDefault();if(!e.deltaY)return;
+ const now=performance.now();if(now-wheelTime<350)return;wheelTime=now;step(e.deltaY>0?1:-1);
+},{passive:false});
 el('expand').onclick=()=>{
  const expanded=el('reader').classList.toggle('expanded');
  el('expand').textContent=expanded?'Ringkas panel':'Perbesar panel';resize();
@@ -157,6 +242,7 @@ el('expand').onclick=()=>{
 el('download').onclick=()=>{if(downloadURL){const a=document.createElement('a');a.href=downloadURL;a.download=filename;a.click();}};
 function search(type='',previous=false){
  if(!initialized)return;
+ if(filterMode!=='all'){applyFilter('all');el('findStatus').textContent='Pencarian pada PDF lengkap.';}
  bus.dispatch('find',{source:window,type,query:el('searchInput').value,phraseSearch:true,
   caseSensitive:false,entireWord:false,highlightAll:true,findPrevious:previous,matchDiacritics:false});
  if(!el('searchInput').value)el('findStatus').textContent='Teks dapat diseleksi.';
@@ -166,19 +252,26 @@ el('searchInput').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();search('a
 el('findPrev').onclick=()=>search('again',true);el('findNext').onclick=()=>search('again');
 container.addEventListener('keydown',e=>{
  if(['INPUT','TEXTAREA','SELECT'].includes(e.target.tagName))return;
+ if(e.key==='PageDown'){e.preventDefault();step(1);}
+ if(e.key==='PageUp'){e.preventDefault();step(-1);}
  if(e.key==='ArrowRight'){e.preventDefault();step(1);}
  if(e.key==='ArrowLeft'){e.preventDefault();step(-1);}
  if(e.key==='Home'&&e.ctrlKey){e.preventDefault();go(1);}
  if(e.key==='End'&&e.ctrlKey){e.preventDefault();go(documentPDF.numPages);}
 });
 bus.on('pagesinit',()=>{
- initialized=true; viewer.currentScaleValue='page-fit';
+ initialized=true;viewer.scrollMode=3;viewer.spreadMode=2;spreadStyle();zoomMode='page-fit';
  controls.forEach(id=>el(id).disabled=false);syncDropdowns();navigation();resize();
- status(`${documentPDF.numPages} halaman · PDF asli · Putar dan zoom hanya mengubah tampilan.`);
+ applyFilter('all');fitScreen();previewStatus();
 });
-bus.on('pagechanging',()=>{navigation();scheduleBookSlots();});
+bus.on('pagechanging',()=>{
+ const allowed=allowedPages();
+ if(allowed&&!allowed.includes(viewer.currentPageNumber)){go(viewer.currentPageNumber);return;}
+ navigation();scheduleBookSlots();if(viewer.scrollMode===3)fitScreen();
+});
 bus.on('scalechanging',({scale,presetValue})=>{
  scheduleBookSlots();
+ if(settingFit||zoomMode==='page-fit'){el('zoom').value='page-fit';syncDropdowns();return;}
  const value=presetValue||String(scale);
  if([...el('zoom').options].some(o=>o.value===value))el('zoom').value=value;
  else{const option=el('zoom').querySelector('[value="custom"]');option.textContent=`${Math.round(scale*100)}%`;el('zoom').value='custom';}
@@ -194,11 +287,13 @@ bus.on('updatefindcontrolstate',({state})=>{
 bus.on('pagerendered',({error})=>{if(error)status('Sebagian halaman gagal dirender. Unduh PDF asli untuk diperiksa.',true);});
 
 async function open(args){
- if(!args.pdf_base64 || args.document_id===currentId)return;
- currentId=args.document_id;const token=++revision;initialized=false;
+ if(!args.pdf_base64)return;
+ if(args.document_id===currentId){updateFilterArgs(args);return;}
+ currentId=args.document_id;const token=++revision;initialized=false;filterMode='all';filteredPages=[];zoomMode='page-fit';
+ updateFilterArgs(args);
  controls.forEach(id=>el(id).disabled=true);el('prev').disabled=el('next').disabled=true;
  el('pageNumber').value=1;el('pageCount').textContent='/ —';el('searchInput').value='';el('findStatus').textContent='Teks dapat diseleksi.';
- el('scrollMode').value='0';viewer.scrollMode=0;el('spreadMode').value='0';viewer.spreadMode=0;el('viewer').classList.remove('book-spreads');el('zoom').value='page-fit';syncDropdowns();
+ el('scrollMode').value='3';viewer.scrollMode=3;el('spreadMode').value='2';viewer.spreadMode=2;spreadStyle();el('zoom').value='page-fit';syncDropdowns();
  filename=args.filename||'Naskah.pdf';el('filename').textContent=filename;el('filename').title=filename;
  status('Memuat seluruh dokumen…');
  try{
