@@ -4,7 +4,7 @@ from decimal import Decimal
 from print_documents import with_special_discount
 from engine import format_rupiah as rp
 from production_costs import (COST_KEY, PAPERS, PAPER_COSTS, PAGE_SIZES, A3_AREA, get_costs,
-                              calculate_production, size_family)
+                              calculate_production, size_family, COVERAGE_LEVELS)
 
 
 def edit_costs(config, version):
@@ -37,7 +37,8 @@ def edit_costs(config, version):
                      'HPP toner warna 100% / hlm (Rp)': st.column_config.NumberColumn(format='%.2f'),
                  })
     st.caption('Toner warna 100% per halaman = acuan toner A3 × luas ukuran jadi ÷ luas A3. '
-               'Toner aktual = tarif tersebut × cakupan nonputih. Contoh cakupan 4% memakai faktor 0,04. '
+               'Toner perhitungan = tarif tersebut × level cakupan nonputih per halaman. '
+               'Level dibulatkan ke atas: 20%, 40%, 60%, 80%, 100%; 0% tetap 0%. Contoh 4% memakai level 20% (faktor 0,20). '
                'Pembagian ini memakai luas, bukan jumlah halaman dalam susunan 2-up/4-up. Acuan ukuran jadi belum menambah luas bleed.')
     st.markdown('**B. HPP kertas — terpisah dari toner**')
     paper_rows = [{'Ukuran': size, 'Kertas': paper, 'HPP kertas / hlm (Rp)': costs['rates'][size][paper]['paper']}
@@ -188,8 +189,9 @@ def render_production(config, size, paper, qty, color, bw, result, *, show_title
         st.subheader('HPP & Laba Cetak')
     st.caption(f'Rincian biaya produksi · {size} · {paper} · {qty:,} eks'.replace(',', '.'))
     if page_coverage is not None:
-        st.caption('Toner halaman C70 dihitung dari luas area nonputih, termasuk warna, hitam, dan abu-abu; setiap area dihitung sekali. '
-                   'Halaman mesin BW memakai tarif toner BW tetap. Harga jual mengikuti HPP dan target margin.')
+        st.caption('Cakupan asli menghitung area nonputih, termasuk warna, hitam, dan abu-abu; setiap area dihitung sekali. '
+                   'Untuk halaman yang dicetak berwarna, cakupan dibulatkan ke atas ke level 20%, 40%, 60%, 80%, atau 100% per halaman. '
+                   'Halaman kosong 0% tetap 0%; toner hitam putih memakai tarif tetap. Harga jual mengikuti HPP perhitungan dan target margin.')
     else:
         st.caption('Pendapatan memakai subtotal cetak setelah diskon. Toner BW memakai tarif tetap; toner warna tanpa data cakupan diasumsikan 100% luas halaman.')
     try:
@@ -202,11 +204,27 @@ def render_production(config, size, paper, qty, color, bw, result, *, show_title
     render_page_cost_details(config, size, paper, color + bw, hpp, result)
     render_sale_details(result, qty)
 
-    if page_coverage is not None and hpp['coverage_rate'] is not None:
+    if page_coverage is not None and hpp['coverage_rate'] is not None and hpp['c70_pages']:
         rate_text = f"{hpp['coverage_rate']:,.2f}".replace(',', '_').replace('.', ',').replace('_', '.')
-        st.caption(f"Cakupan {hpp['c70_pages']} halaman C70: {hpp['coverage_sum']:.4f}% = {hpp['coverage_equivalent']:.4f} halaman penuh. "
-                   f"Toner/eks = Rp {rate_text} × {hpp['coverage_equivalent']:.4f}; rata-rata {hpp['coverage_avg']:.2f}%. "
+        st.caption(f"Cakupan asli {hpp['c70_pages']} halaman warna: {hpp['coverage_sum']:.4f}% "
+                   f"(rata-rata {hpp['coverage_avg']:.2f}%). "
+                   f"Setelah pembulatan per halaman: {hpp['coverage_pricing_sum']}% "
+                   f"(rata-rata {hpp['coverage_pricing_avg']:.2f}%) = {hpp['coverage_pricing_equivalent']:.4f} halaman penuh. "
+                   f"Toner/eks = Rp {rate_text} × {hpp['coverage_pricing_equivalent']:.4f}. "
                    'Acuan toner mengikuti luas ukuran jadi terhadap A3; perhitungan memakai nilai presisi.')
+        with st.expander('Sebaran level cakupan halaman warna', expanded=False):
+            levels = (0, *COVERAGE_LEVELS) if hpp['coverage_level_counts'][0] else COVERAGE_LEVELS
+            st.dataframe([
+                {'Level cakupan': f'{level}%', 'Jumlah halaman': hpp['coverage_level_counts'][level],
+                 'HPP toner / eks': detailed_rupiah(hpp['coverage_level_counts'][level] * hpp['coverage_rate'] * level / 100)}
+                for level in levels
+            ], hide_index=True, use_container_width=True)
+            st.caption('Jumlah halaman hanya untuk halaman yang dicetak berwarna, termasuk pasangan bolak-baliknya. '
+                       'Nilai asli tersimpan; halaman hitam putih memakai tarif toner tetap.')
+        st.caption(f'Estimasi HPP dari cakupan asli {detailed_rupiah(hpp["unit_cost_raw_coverage"])}/eks; '
+                   f'HPP perhitungan setelah level {detailed_rupiah(hpp["unit_cost"])}/eks. '
+                   f'Selisih cadangan pembulatan {detailed_rupiah(hpp["coverage_reserve_unit"])}/eks. '
+                   'Batas diskon dan margin di bawah memakai HPP perhitungan setelah level.')
 
     def money(value):
         return 'Belum lengkap' if value is None else rp(value)
@@ -226,7 +244,7 @@ def render_production(config, size, paper, qty, color, bw, result, *, show_title
              'Total pesanan': money(result['minimum_unit'] * qty)},
         ])
     rows.extend([
-        {'Komponen': 'HPP produksi', 'Per eks': money(hpp['unit_cost']), 'Total pesanan': money(hpp['total_cost'])},
+        {'Komponen': 'HPP perhitungan produksi', 'Per eks': money(hpp['unit_cost']), 'Total pesanan': money(hpp['total_cost'])},
         {'Komponen': 'Pendapatan cetak', 'Per eks': money(hpp['sales_unit']), 'Total pesanan': money(hpp['sales_total'])},
         {'Komponen': 'Laba cetak', 'Per eks': money(hpp['profit_unit']), 'Total pesanan': money(hpp['profit_total'])},
     ])
@@ -235,7 +253,7 @@ def render_production(config, size, paper, qty, color, bw, result, *, show_title
         st.warning('HPP belum lengkap: ' + '; '.join(hpp['missing']) + '. Lengkapi di Admin Tarif.')
     else:
         margin = f"{hpp['margin_pct']:.2f}%" if hpp['margin_pct'] is not None else 'Tidak terdefinisi (pendapatan Rp0)'
-        st.markdown(f'**Margin laba cetak: {margin}**')
+        st.markdown(f'**Margin laba cetak (HPP perhitungan): {margin}**')
         if hpp['profit_total'] < 0:
             st.error(f'Harga jual di bawah HPP. Rugi cetak {rp(-hpp["profit_total"])} untuk pesanan ini.')
         elif hpp['profit_total'] == 0:
@@ -269,8 +287,10 @@ def render_simulation(draft, calculate):
     use_c70 = st.checkbox('Seluruh halaman simulasi dicetak di C70', value=True, key='hpp-sim-c70')
     coverage = None
     if use_c70:
-        average = st.number_input('Rata-rata area nonputih simulasi (%)', min_value=0.0, max_value=100.0,
+        average = st.number_input('Cakupan asli tiap halaman simulasi (%)', min_value=0.0, max_value=100.0,
                                   value=10.85, step=0.1, key='hpp-sim-coverage')
+        st.caption('Simulasi menganggap semua halaman memiliki cakupan yang sama, lalu membulatkan tiap halaman ke level atasnya. '
+                   'Unggah PDF untuk memakai cakupan berbeda per halaman.')
         coverage = {p: average for p in range(1, color + bw + 1)}
     if not color + bw:
         st.info('Isi jumlah halaman untuk melihat simulasi HPP dan laba.')
@@ -296,3 +316,4 @@ def render_simulation(draft, calculate):
         st.caption('Tanpa data cakupan: toner halaman warna diasumsikan 100%.')
     render_production(draft, size, paper, qty, color + bw if use_c70 else color, 0 if use_c70 else bw,
                       result, show_title=False, page_coverage=coverage)
+

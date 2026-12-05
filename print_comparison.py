@@ -111,6 +111,13 @@ def render_choices(entries, qty, selected, on_select):
                 st.markdown(f'**Subtotal: {rupiah(quote["total"])}**')
                 rate = content_page_price(quote, len(job['colors']) + len(job['blacks']))
                 st.caption(f'Isi {detailed_money(rate)}/hlm · tanpa finishing')
+                production = quote['production']
+                if production.get('c70_pages', 0):
+                    coverage_text = (f'Cakupan asli: {production["coverage_avg"]:.2f}%<br>'
+                                     f'Level rata-rata: {production["coverage_pricing_avg"]:.2f}%')
+                else:
+                    coverage_text = 'Toner hitam putih<br>Tarif tetap per halaman'
+                st.markdown(f'<div class="route-coverage">{coverage_text}</div>', unsafe_allow_html=True)
             else:
                 st.warning('Harga belum tersedia')
             st.button(PICK_LABELS[route], key=f'choose-route-{route}',
@@ -118,6 +125,8 @@ def render_choices(entries, qty, selected, on_select):
                       disabled=bool(entry['error']), on_click=on_select, args=(route,))
     st.caption('Subtotal di atas untuk cetak saja, sebelum penyesuaian berkas, ongkir, dan biaya tambahan. '
                'Harga isi/hlm memakai alokasi diskon aktual tanpa finishing dan pembulatan harga buku.')
+    st.caption('Cakupan halaman yang dicetak berwarna dibulatkan ke atas per halaman: 20%, 40%, 60%, 80%, atau 100%. '
+               'Halaman kosong 0% tetap 0%. Level rata-rata dihitung setelah pembulatan tiap halaman.')
     mixed = entries['mixed']['job']
     if not mixed['error'] and effective_route('mixed', mixed) != 'mixed':
         st.caption(f'Hasil pemilahan sebagian warna: {LABELS[effective_route("mixed", mixed)]}. '
@@ -236,11 +245,13 @@ def render_route_costs(entries):
     for route in ROUTES:
         quote = entries[route]['quote']
         if quote:
-            rows.append({'Cara cetak': LABELS[route], 'HPP / eks': detailed_money(quote['hpp_unit']),
+            rows.append({'Cara cetak': LABELS[route], 'HPP perhitungan / eks': detailed_money(quote['hpp_unit']),
                          'Finishing jual / eks (sebelum diskon)': detailed_money(quote['finishing']),
                          'Harga akhir / eks': rupiah(quote['unit']),
                          'Laba / eks': detailed_money(quote['profit_unit']),
-                         'Margin setelah diskon': f'{quote["actual_margin_pct"]:.2f}%' if quote['actual_margin_pct'] is not None else '—'})
+                         'Margin setelah diskon (HPP perhitungan)': f'{quote["actual_margin_pct"]:.2f}%' if quote['actual_margin_pct'] is not None else '—'})
     st.dataframe(rows, hide_index=True, use_container_width=True)
-    st.caption('HPP dan margin hanya untuk rincian internal. Harga cetak/eks pada penawaran sudah termasuk finishing.')
+    st.caption('HPP perhitungan memakai level cakupan untuk halaman yang dicetak berwarna. '
+               'HPP dan margin hanya untuk rincian internal. Harga cetak/eks pada penawaran sudah termasuk finishing.')
+
 

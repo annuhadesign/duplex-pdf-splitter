@@ -1028,6 +1028,7 @@ iframe[title="pdf_reader.litnus_pdf_reader"] {border:0!important;border-radius:1
 .route-title{font-size:1.15rem!important;color:#184f47!important;margin:0!important;padding:.1rem 0!important;}
 .route-price{font-size:1.8rem;font-weight:750;color:#087e75;white-space:nowrap;}
 .route-price small{font-size:.8rem;font-weight:500;margin-left:4px;}
+.route-coverage{font-size:.82rem;line-height:1.65;color:#647b77;min-height:2.75rem;}
 [class*="st-key-route_card_"] [data-testid="stButton"] button{min-height:46px!important;}
 @media(max-width:1200px){.route-price{font-size:1.5rem;}.route-title{font-size:1rem!important;}}
 
@@ -1750,10 +1751,14 @@ with col_main:
                             st.warning('Cakupan warna belum tersedia: estimasi toner memakai cakupan 100%. Unggah PDF untuk harga sesuai isi.')
                         if full_color_complexity_mode:
                             st.success(f'Full warna: seluruh {total_pages_count} halaman dicetak berwarna · Harga jual {rp(r["unit"])}/eks')
-                            st.caption(f'Area nonputih rata-rata {r["avg_toner_pct"]}% menentukan HPP toner. '
-                                       f'Target margin dasar {r["target_margin_pct"]:g}%; harga akhir termasuk pembulatan dan diskon khusus.')
                         else:
                             st.success(f'{color} halaman dicetak berwarna · {bw} halaman dicetak hitam putih · Harga jual {rp(r["unit"])}/eks')
+                        production = r.get('production', {})
+                        if production.get('c70_pages', 0):
+                            st.caption(f'Cakupan asli halaman warna rata-rata {production["coverage_avg"]:.2f}% → '
+                                       f'level perhitungan rata-rata {production["coverage_pricing_avg"]:.2f}%. '
+                                       'Level dibulatkan ke atas per halaman sebelum dijumlahkan. '
+                                       f'Target margin dasar {r["target_margin_pct"]:g}%; harga akhir termasuk pembulatan dan diskon khusus.')
 
                     if total_pages_count > 0:
                         if cb or bb:
@@ -1778,7 +1783,7 @@ with col_main:
                 svg_wallet = icon_svg('<rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/>', '#ffffff', 24)
                 svg_star = icon_svg('<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>', '#ffffff', 24)
 
-                stat_label_1 = 'AREA TERCETAK' if full_color_complexity_mode else 'RASIO WARNA'
+                stat_label_1 = 'CAKUPAN ASLI' if full_color_complexity_mode else 'RASIO WARNA'
                 stat_val_1 = f'{r["avg_toner_pct"]}%' if full_color_complexity_mode else f'{color_ratio_pct}%'
 
                 # Isi ringkasan setelah membaca kolom pengiriman agar total selalu sinkron.
@@ -1932,20 +1937,25 @@ with col_main:
                 if colors or blacks:
                     with st.expander('📊 Jenis halaman & cakupan area tercetak', expanded=False):
                         if page_toner_pcts:
+                            pricing_levels = r.get('production', {}).get('coverage_pricing_by_page', {})
                             all_toner_items = ', '.join(
-                                f'<b>Hlm {p}:</b> {page_toner_pcts.get(p, 0.0):.1f}%'
+                                f'<b>Hlm {p}:</b> {page_toner_pcts.get(p, 0.0):.4f}%'
+                                + (f' → <b>{pricing_levels[p]}%</b>' if p in pricing_levels else ' · toner hitam putih tetap')
                                 for p in sorted(page_toner_pcts)
                             )
                             st.markdown(
                                 f'<div style="font-size:0.8rem; font-weight:700; color:#0d7a76;">'
-                                f'Cakupan Area Nonputih Seluruh Halaman (1 s/d {len(page_toner_pcts)}):</div>'
+                                f'Cakupan asli → level perhitungan (halaman 1–{len(page_toner_pcts)}):</div>'
                                 f'<div class="toner-scroll-box">{all_toner_items}</div>',
                                 unsafe_allow_html=True,
                             )
                         if page_toner_pcts:
-                            st.caption(f'Jumlah cakupan: {sum(page_toner_pcts.values()):.4f}% · '
+                            st.caption(f'Jumlah cakupan asli seluruh halaman: {sum(page_toner_pcts.values()):.4f}% · '
                                        f'Setara {sum(page_toner_pcts.values()) / 100:.4f} halaman tercetak penuh. '
                                        'Warna, hitam, dan abu-abu dihitung sekali; termasuk bleed yang tercetak.')
+                            st.caption('Halaman warna memakai level 20%, 40%, 60%, 80%, atau 100%; 0% tetap 0%. '
+                                       'Level dihitung dari nilai asli berpresisi penuh, sebelum pembulatan angka tampilan. '
+                                       'Toner halaman hitam putih tetap mengikuti tarif admin.')
                         if full_color_complexity_mode:
                             st.caption('Semua halaman dicetak dan ditagihkan sebagai full warna. '
                                        + (f'Deteksi isi: {len(job["detected_colors"])} halaman berwarna dan {total - len(job["detected_colors"])} halaman tanpa warna.' if job else ''))
@@ -1958,5 +1968,6 @@ with col_main:
         if not total_pages_count:
             with document_tab:
                 st.info('Pilih cara cetak yang valid pada Harga & penawaran untuk membuat estimasi atau nota.' if pdf_analysis else 'Hitung harga cetak terlebih dahulu untuk membuat estimasi atau nota.')
+
 
 
