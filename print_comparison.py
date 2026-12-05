@@ -94,7 +94,13 @@ def detailed_money(value):
 
 def render_choices(entries, qty, selected, on_select):
     import streamlit as st
-    st.subheader('Bandingkan & pilih cara cetak')
+    from preflight_ui import help_heading
+    help_heading('Bandingkan & pilih jenis cetak isi',
+                 'Subtotal untuk cetak saja, sebelum penyesuaian berkas, ongkir, dan biaya tambahan. '
+                 'Harga isi/hlm memakai alokasi diskon aktual tanpa finishing dan pembulatan harga buku.\n\n'
+                 'Cakupan halaman warna dibulatkan ke atas per halaman: 20%, 40%, 60%, 80%, atau 100%. '
+                 'Halaman kosong 0% tetap 0%. Level rata-rata dihitung setelah pembulatan tiap halaman.',
+                 'route-info')
     st.caption(f'Untuk {qty:,} eksemplar · spesifikasi dan diskon yang sama. Harga per eks sudah termasuk finishing.'.replace(',', '.'))
     columns = st.columns(3, gap='small')
     for route, column in zip(ROUTES, columns):
@@ -123,10 +129,6 @@ def render_choices(entries, qty, selected, on_select):
             st.button(PICK_LABELS[route], key=f'choose-route-{route}',
                       type='primary' if active else 'secondary', use_container_width=True,
                       disabled=bool(entry['error']), on_click=on_select, args=(route,))
-    st.caption('Subtotal di atas untuk cetak saja, sebelum penyesuaian berkas, ongkir, dan biaya tambahan. '
-               'Harga isi/hlm memakai alokasi diskon aktual tanpa finishing dan pembulatan harga buku.')
-    st.caption('Cakupan halaman yang dicetak berwarna dibulatkan ke atas per halaman: 20%, 40%, 60%, 80%, atau 100%. '
-               'Halaman kosong 0% tetap 0%. Level rata-rata dihitung setelah pembulatan tiap halaman.')
     mixed = entries['mixed']['job']
     if not mixed['error'] and effective_route('mixed', mixed) != 'mixed':
         st.caption(f'Hasil pemilahan sebagian warna: {LABELS[effective_route("mixed", mixed)]}. '
@@ -135,7 +137,7 @@ def render_choices(entries, qty, selected, on_select):
         if entries[route]['error']:
             st.warning(f'{LABELS[route]}: {entries[route]["error"]}')
     if not selected:
-        st.info('Pilih salah satu cara cetak untuk menyiapkan nota dan PDF unduhan.')
+        st.info('Pilih salah satu jenis cetak isi untuk menyiapkan nota dan PDF unduhan.')
     elif not entries[selected]['error']:
         st.success(f'Digunakan untuk pesanan: {LABELS[selected]}. Nota dan PDF unduhan mengikuti pilihan ini.')
 
@@ -233,7 +235,7 @@ def render_route_offers(entries, config, title, specification, qty, special_disc
     b.download_button('Unduh perbandingan TXT', text, f'Perbandingan_{name}.txt',
                       'text/plain; charset=utf-8', key='compare-txt', use_container_width=True)
     document = ('<!doctype html><html lang="id"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
-                '<title>Perbandingan cara cetak</title><body>' + comparison_offer_html(selected, title, spec) + '</body></html>')
+                '<title>Perbandingan jenis cetak isi</title><body>' + comparison_offer_html(selected, title, spec) + '</body></html>')
     c.download_button('Unduh tabel HTML', document, f'Perbandingan_{name}.html',
                       'text/html; charset=utf-8', key='compare-html', use_container_width=True)
     st.caption('CSV memuat 1–1.000 eks. Teks dan HTML mengikuti tampilan tabel; HTML dapat dibuka untuk screenshot.')
@@ -245,7 +247,7 @@ def render_route_costs(entries):
     for route in ROUTES:
         quote = entries[route]['quote']
         if quote:
-            rows.append({'Cara cetak': LABELS[route], 'HPP perhitungan / eks': detailed_money(quote['hpp_unit']),
+            rows.append({'Jenis cetak isi': LABELS[route], 'HPP perhitungan / eks': detailed_money(quote['hpp_unit']),
                          'Finishing jual / eks (sebelum diskon)': detailed_money(quote['finishing']),
                          'Harga akhir / eks': rupiah(quote['unit']),
                          'Laba / eks': detailed_money(quote['profit_unit']),

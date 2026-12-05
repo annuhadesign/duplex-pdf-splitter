@@ -125,6 +125,9 @@ def inspect_pdf(data):
             size_box = trim or crop
             w, h = _dimensions(size_box, unit, rotation)
             margins = None
+            # When BleedBox is omitted, the visible canvas still provides margins
+            # around an explicit finished TrimBox. Do not require metadata alone.
+            bleed = bleed or crop
             if trim and bleed and _contains(media, bleed) and _contains(bleed, trim):
                 # PDF coordinates: left, bottom, right, top. Rotate to displayed sides.
                 left = (trim[0] - bleed[0]) * unit * MM_PER_PT
@@ -146,11 +149,29 @@ def inspect_pdf(data):
         return {'pages': pages, 'count': len(pages)}
 
 
+def _same_size(a, b):
+    return bool(a and b and all(abs(x-y) <= TOLERANCE_MM for x, y in zip(a, b)))
+
+
+def page_geometry(page, target, bleed=5):
+    """Accept finished trim or the shop's three-edge bleed canvas, without resizing."""
+    w, h = page['width'], page['height']
+    canvas = (target[0] + bleed, target[1] + 2 * bleed) if target else None
+    # A real inset TrimBox is authoritative. A TrimBox equal to the canvas is
+    # commonly emitted by exporters even though no finished trim was specified.
+    has_inset = page['trim_explicit'] and not _same_size((w, h), page['crop_mm'])
+    inferred = (not has_inset and _same_size((w, h), canvas)
+                and _same_size(page['crop_mm'], canvas) and not page['errors'])
+    return (tuple(target) if inferred else (w, h)), inferred
+
+
 def compare_pdf(report, target, required_bleed=0):
     checked = []
     for page in report['pages']:
         p = dict(page)
-        w, h = p['width'], p['height']
+        (w, h), inferred = page_geometry(p, target, required_bleed or 5)
+        p['bleed_inferred'] = inferred
+        p['effective_trim'] = (w, h)
         p['matches'] = bool(target and abs(w - target[0]) <= TOLERANCE_MM and abs(h - target[1]) <= TOLERANCE_MM)
         p['scale'] = min(target[0] / w, target[1] / h) if target else None
         p['padding'] = ((target[0] - w * p['scale']) / 2,
@@ -160,19 +181,27 @@ def compare_pdf(report, target, required_bleed=0):
             pad_x, pad_y = p['padding']
             p['bleed_fit'] = {side: max(0, margin * p['scale'] - (pad_y if side in ('atas', 'bawah') else pad_x))
                               for side, margin in p['bleed'].items()}
-        p['bleed_ok'] = p['bleed_fit'] is not None and min(p['bleed_fit'].values()) + 0.05 >= required_bleed
+        # Book opens to the left: odd pages have the outside edge on the right.
+        outside = 'kanan' if p['number'] % 2 else 'kiri'
+        p['outside_edge'] = outside
+        if inferred:
+            margin = required_bleed or 5
+            p['bleed_fit'] = {'atas': margin, 'bawah': margin, outside: margin,
+                              'kiri' if outside == 'kanan' else 'kanan': 0}
+        p['bleed_ok'] = p['bleed_fit'] is not None and all(
+            p['bleed_fit'][side] + 0.05 >= required_bleed for side in ('atas', 'bawah', outside))
         issues = list(p['errors'])
         if not target:
             issues.append('Dimensi ukuran target belum tersedia')
         elif not p['matches']:
             issues.append('Ukuran berbeda dari target')
-        if not p['trim_explicit']:
+        if not p['trim_explicit'] and not inferred:
             issues.append('Batas potong belum dinyatakan (TrimBox kosong)')
         if required_bleed > 0:
-            if p['bleed'] is None:
+            if p['bleed'] is None and not inferred:
                 issues.append('Bleed belum terverifikasi')
             elif not p['bleed_ok']:
-                issues.append(f'Perkiraan bleed setelah fit kurang dari {required_bleed:g} mm')
+                issues.append(f'Bleed atas, bawah, atau sisi luar kurang dari {required_bleed:g} mm')
         p['issues'] = issues
         checked.append(p)
     groups = []
@@ -195,7 +224,7 @@ def compare_pdf(report, target, required_bleed=0):
     elif any(p['issues'] for p in checked):
         status = 'Perlu konfirmasi produksi'
     else:
-        status = 'Lolos pemeriksaan ukuran' + (' & metadata bleed' if required_bleed else '')
+        status = 'Lolos pemeriksaan ukuran' + (' & bleed' if required_bleed or any(p['bleed_inferred'] for p in checked) else '')
     return {'pages': checked, 'groups': groups, 'reasons': dict(reasons), 'status': status,
             'matching': sum(p['matches'] for p in checked), 'count': len(checked),
             'target': target, 'required_bleed': required_bleed,
@@ -207,8 +236,9 @@ def fit_score(report, target):
         return math.inf
     values = []
     for p in report['pages']:
-        scale = min(target[0] / p['width'], target[1] / p['height'])
-        unused = 1 - (p['width'] * p['height'] * scale * scale) / (target[0] * target[1])
+        (w, h), _ = page_geometry(p, target)
+        scale = min(target[0] / w, target[1] / h)
+        unused = 1 - (w * h * scale * scale) / (target[0] * target[1])
         values.append(abs(math.log(scale)) + unused)
     return sum(values) / len(values)
 
@@ -217,10 +247,12 @@ def report_text(result, filename, target_label):
     lines = ['LITNUS PRINTLAB — PEMERIKSAAN PDF', f'Berkas: {filename}',
              f'Target: {target_label}', f'Status: {result["status"]}',
              f'Ukuran sesuai: {result["matching"]}/{result["count"]} halaman',
-             f'Kebutuhan bleed: {result["required_bleed"]:g} mm/sisi', '']
+             f'Bleed wajib: {result["required_bleed"]:g} mm di atas, bawah, dan sisi luar (sisi jilid 0 mm)', '']
     for p in result['pages']:
         notes = '; '.join(p['issues']) or 'Ukuran sesuai'
         bleed_note = ('; bleed sumber min ' + f'{min(p["bleed"].values()):.2f} mm') if p['bleed'] else '; bleed belum terverifikasi'
+        if p.get('bleed_inferred'):
+            bleed_note = '; ukuran file sudah termasuk bleed tiga sisi; tanpa perubahan skala'
         lines.append(f'Hlm {p["number"]}: {p["name"]} {p["width"]:g} × {p["height"]:g} mm '
                      f'({p["source"]}, rotasi {p["rotation"]}°){bleed_note} — {notes}')
     lines += ['', 'Pemeriksaan awal: ukuran, rotasi, serta metadata batas potong dan bleed.',

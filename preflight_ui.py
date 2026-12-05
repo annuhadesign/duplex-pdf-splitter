@@ -33,6 +33,13 @@ CSS = '''<style>
 </style>'''
 
 
+def help_heading(title, text, key):
+    st.markdown('<div class="page-title-line"><h3>' + html.escape(title) + '</h3>'
+                '<span class="mode-info"><button type="button" aria-label="Informasi ' + html.escape(title) + '" '
+                'aria-describedby="' + key + '">i</button><span class="tip" role="tooltip" id="' + key + '" '
+                'style="white-space:pre-line">' + html.escape(text) + '</span></span></div>', unsafe_allow_html=True)
+
+
 def info_html(screen):
     text = html.escape(MENU_HELP.get(screen, ''))
     return (f'<span class="mode-info"><button type="button" aria-label="Informasi mode" '
@@ -54,7 +61,13 @@ def page_preview(data, number):
 
 def render_report(result, data, filename, size, key):
     with st.container(key='card_preflight'):
-        st.subheader('Pemeriksaan berkas')
+        help_heading('Pemeriksaan berkas',
+                     'Standar bleed: 5 mm di atas, bawah, dan sisi luar; sisi jilid 0 mm. '
+                     'A5: file 153 × 220 mm. Unesco: file 160 × 240 mm. '
+                     'Ukuran file standar ini diterima tanpa perubahan skala, termasuk jika TrimBox belum diisi. '
+                     'Jika TrimBox sudah menunjukkan ukuran jadi, batas tersebut tetap diperiksa.\n\n'
+                     'Pemeriksaan dimensi tidak memverifikasi isi gambar sampai tepi, font, DPI, profil warna, '
+                     'margin aman, atau imposition. Persetujuan naik cetak tetap dari produksi.', 'preflight-info')
         review = bool(result['flagged'])
         st.markdown(f'<div class="pf-status {"review" if review else ""}"><strong>{html.escape(result["status"])}</strong>'
                     '<small>Pemeriksaan awal; persetujuan naik cetak tetap dari tim produksi.</small></div>', unsafe_allow_html=True)
@@ -73,21 +86,23 @@ def render_report(result, data, filename, size, key):
         if result['reasons']:
             for reason, count in result['reasons'].items():
                 st.write(f'• {reason} — **{count} halaman**')
-        st.caption('BleedBox yang tersedia hanya menunjukkan area yang dinyatakan. Isi gambar sampai tepi, font, DPI efektif, profil warna, margin aman dan imposition belum diverifikasi.')
-        if result['required_bleed'] == 0:
-            st.caption('Bleed tidak diwajibkan pada pesanan ini. Aktifkan “Cetak isi sampai tepi” bila desain menyentuh batas potong.')
+        included = sum(p.get('bleed_inferred', False) for p in result['pages'])
+        if included:
+            st.success(f'{included} halaman sudah memuat ukuran bleed standar — tidak perlu penyesuaian ukuran.')
         with st.container():
             st.markdown('**Rincian per halaman**')
             flagged_only = st.checkbox('Hanya halaman dengan catatan', value=True, key=f'flagged:{key}')
             pages = [p for p in result['pages'] if p['issues']] if flagged_only else result['pages']
             st.dataframe([{'Hlm': p['number'], 'Ukuran': p['name'], 'Lebar mm': p['width'], 'Tinggi mm': p['height'],
                            'Acuan': p['source'], 'Rotasi °': p['rotation'], 'Skala fit %': round(p['scale'] * 100, 2) if p['scale'] else None,
-                           'Bleed min mm': min(p['bleed'].values()) if p['bleed'] else None,
-                           'Catatan': '; '.join(p['issues']) or 'Ukuran sesuai'} for p in pages],
+                           'Bleed luar min mm': min(p['bleed_fit'][side] for side in ('atas', 'bawah', p['outside_edge'])) if p['bleed_fit'] else None,
+                           'Catatan': '; '.join(p['issues']) or ('Sudah termasuk bleed standar' if p.get('bleed_inferred') else 'Ukuran sesuai')} for p in pages],
                          use_container_width=True, hide_index=True)
             number = st.number_input('Nomor halaman PDF', min_value=1, max_value=result['count'], value=1, key=f'preview-page:{key}')
             selected = result['pages'][number - 1]
-            if selected['scale']:
+            if selected.get('bleed_inferred'):
+                st.write('Ukuran file sudah termasuk bleed standar. Skala tetap **100%**; tidak diperkecil ke ukuran jadi.')
+            elif selected['scale']:
                 pad_x, pad_y = selected['padding']
                 st.write(f'Fit proporsional ke target: **{selected["scale"] * 100:.2f}%**. '
                          f'Sisa ruang per sisi: horizontal {pad_x:.2f} mm, vertikal {pad_y:.2f} mm.')
@@ -98,7 +113,7 @@ def render_report(result, data, filename, size, key):
             if selected['bleed']:
                 st.write('Batas bleed sumber: ' + ' · '.join(f'{side} {value:g} mm' for side, value in selected['bleed'].items()))
                 if selected['bleed_fit']:
-                    st.caption(f'Perkiraan bleed minimum setelah fit terpusat: {min(selected["bleed_fit"].values()):.2f} mm. Ini simulasi batas, bukan pemeriksaan isi gambar.')
+                    st.caption(f'Perkiraan bleed minimum pada tiga sisi luar: {min(selected["bleed_fit"][side] for side in ('atas', 'bawah', selected['outside_edge'])):.2f} mm. Ini simulasi batas, bukan pemeriksaan isi gambar.')
             st.caption('Pratinjau seluruh halaman tersedia pada penampil PDF di atas. Nomor di sini hanya memilih rincian ukuran.')
         st.download_button('Unduh laporan pemeriksaan', report_text(result, filename, size),
                            'Pemeriksaan_PDF.txt', 'text/plain; charset=utf-8', key=f'report:{key}', use_container_width=True)

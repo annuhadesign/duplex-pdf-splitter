@@ -66,7 +66,7 @@ MENU = {
 MENU = {key: MENU[key] for key in ('Deteksi Warna PDF', 'Kalkulator Cepat', 'Admin Tarif')}
 MENU_LABELS.update({'Deteksi Warna PDF': 'Hitung Harga Cetak', 'Kalkulator Cepat': 'Estimasi Tanpa PDF'})
 MENU_HELP.update({
-    'Deteksi Warna PDF': 'Unggah PDF dan bandingkan tiga harga sekaligus. Pilih cara cetak di Harga & penawaran; pemilahan otomatis dan manual tersedia di sana.',
+    'Deteksi Warna PDF': 'Unggah PDF dan bandingkan tiga harga sekaligus. Pilih jenis cetak isi di Harga & penawaran; pemilahan otomatis dan manual tersedia di sana.',
     'Kalkulator Cepat': 'Perkirakan harga dari jumlah halaman tanpa mengunggah PDF.',
 })
 
@@ -1503,7 +1503,7 @@ with col_main:
                         st.button('Lepas PDF', key=f'remove:{method}', on_click=remove_pdf, args=(upload_key, pdf_key, method))
 
                     st.caption('Satu analisis untuk full hitam putih, full warna, dan sebagian warna. '
-                               'Bandingkan harga lalu pilih cara cetak di Harga & penawaran.')
+                               'Bandingkan harga lalu pilih jenis cetak isi di Harga & penawaran.')
 
                 else:
                     with st.container(key='accent_title'):
@@ -1559,15 +1559,14 @@ with col_main:
                 with st.expander('Ukuran akhir, bleed & penyesuaian berkas'):
                     orientation = draft_widget(st.selectbox, 'orientation', 'Orientasi buku', options=['Potret', 'Lanskap'])
                     edge_print = draft_widget(st.checkbox, 'edge_print', 'Cetak isi sampai tepi', value=False,
-                                              help='Aktifkan jika latar atau gambar menyentuh batas potong. Metadata bleed tetap perlu dicek bersama isi desain.')
-                    bleed_mm = draft_widget(st.number_input, 'bleed_mm', 'Bleed yang diminta per sisi (mm)',
+                                              help='Standar 5 mm di atas, bawah, dan sisi luar; sisi jilid 0 mm. A5 termasuk bleed: 153 × 220 mm; Unesco: 160 × 240 mm. Dimensi ini diterima tanpa penyesuaian ukuran. Isi gambar di area bleed tetap diperiksa produksi.')
+                    bleed_mm = draft_widget(st.number_input, 'bleed_mm', 'Bleed atas, bawah & sisi luar (mm)',
                                             min_value=0.0, max_value=10.0, value=5.0, step=0.5, disabled=not edge_print)
-                    has_adjustment = draft_widget(st.checkbox, 'has_adjustment', 'Tambahkan biaya penyesuaian berkas', value=False)
+                    has_adjustment = draft_widget(st.checkbox, 'has_adjustment', 'Tambahkan biaya penyesuaian berkas', value=False, help='Tambahkan hanya untuk pekerjaan penyesuaian yang disepakati. File dengan ukuran bleed standar tidak memerlukan biaya penyesuaian ukuran. Biaya sekali per pesanan, bukan per eksemplar.')
                     adjustment_fee = draft_widget(st.number_input, 'adjustment_fee', 'Biaya penyesuaian sekali/order (Rp)',
                                                   min_value=0, value=0, step=1000, disabled=not has_adjustment)
                     if not has_adjustment:
                         adjustment_fee = 0
-                    st.caption('Biaya diisi sesuai kesepakatan. Tidak dikalikan jumlah eksemplar.')
                 required_bleed = bleed_mm if edge_print else 0
                 target_mm = target_dimensions(size)
                 if target_mm and orientation == 'Lanskap':
@@ -1597,7 +1596,7 @@ with col_main:
                         pdf_digest = hashlib.sha256(data).hexdigest()
                         saved = st.session_state.get('pdf_comparison_analysis')
                         if run_analysis_clicked:
-                            with st.spinner('Menganalisis PDF sekali untuk tiga cara cetak...'):
+                            with st.spinner('Menganalisis PDF sekali untuk tiga jenis cetak isi...'):
                                 pdf_analysis = analyze_pdf_pages(data)
                             st.session_state['pdf_comparison_analysis'] = (pdf_digest, pdf_analysis)
                         elif saved and saved[0] == pdf_digest:
@@ -1666,9 +1665,9 @@ with col_main:
                         if job['added_pairs']:
                             st.caption(f'Cetak bolak-balik: {len(job["selected_colors"])} halaman dipilih + {len(job["added_pairs"])} pasangan = {color} halaman dicetak berwarna.')
                     elif selected_route:
-                        st.error('Pilihan pesanan belum valid. Perbaiki pengaturan atau pilih cara cetak lain sebelum membuat nota.')
+                        st.error('Pilihan pesanan belum valid. Perbaiki pengaturan atau pilih jenis cetak isi lain sebelum membuat nota.')
                 else:
-                    st.info('Unggah PDF dan jalankan analisis untuk membandingkan tiga cara cetak.')
+                    st.info('Unggah PDF dan jalankan analisis untuk membandingkan tiga jenis cetak isi.')
 
             if method == 'Jumlah halaman saja' or job is not None:
                 pricing_route = None if method == 'Jumlah halaman saja' else entries[selected_route]['base']['pricing_route']
@@ -1892,12 +1891,12 @@ with col_main:
                 render_route_offers(entries, config, title,
                                     f'{print_size_label} | {paper} | {mode} | {binding} | {mixed_spec}',
                                     qty, special_discount_pct)
-                with st.expander('Bandingkan HPP & margin tiga cara cetak', expanded=False):
+                with st.expander('Bandingkan HPP & margin tiga jenis cetak isi', expanded=False):
                     render_route_costs(entries)
             if total_pages_count > 0:
                 render_content_volume_prices(r, total_pages_count, config['dp'])
                 if entries:
-                    offer_container = st.expander(f'Penawaran cara cetak terpilih · {ROUTE_NAMES[selected_route]}', expanded=False)
+                    offer_container = st.expander(f'Penawaran jenis cetak isi terpilih · {ROUTE_NAMES[selected_route]}', expanded=False)
                 else:
                     offer_container = st.container()
                 with offer_container:
@@ -1967,7 +1966,7 @@ with col_main:
 
         if not total_pages_count:
             with document_tab:
-                st.info('Pilih cara cetak yang valid pada Harga & penawaran untuk membuat estimasi atau nota.' if pdf_analysis else 'Hitung harga cetak terlebih dahulu untuk membuat estimasi atau nota.')
+                st.info('Pilih jenis cetak isi yang valid pada Harga & penawaran untuk membuat estimasi atau nota.' if pdf_analysis else 'Hitung harga cetak terlebih dahulu untuk membuat estimasi atau nota.')
 
 
 
