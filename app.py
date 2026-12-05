@@ -1597,8 +1597,7 @@ with col_main:
                         pdf_digest = hashlib.sha256(data).hexdigest()
                         saved = st.session_state.get('pdf_comparison_analysis')
                         if run_analysis_clicked:
-                            with st.spinner('Menganalisis PDF sekali untuk tiga jenis cetak isi...'):
-                                pdf_analysis = analyze_pdf_pages(data)
+                            pdf_analysis = analyze_pdf_pages(data, _show_progress=True)
                             st.session_state['pdf_comparison_analysis'] = (pdf_digest, pdf_analysis)
                         elif saved and saved[0] == pdf_digest:
                             pdf_analysis = saved[1]
@@ -1971,6 +1970,7 @@ with col_main:
         if not total_pages_count:
             with document_tab:
                 st.info('Pilih jenis cetak isi yang valid pada Harga & penawaran untuk membuat estimasi atau nota.' if pdf_analysis else 'Hitung harga cetak terlebih dahulu untuk membuat estimasi atau nota.')
+
 
 
 

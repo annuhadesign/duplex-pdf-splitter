@@ -1,5 +1,7 @@
 import re
+import time
 import fitz
+import numpy as np
 import streamlit as st
 
 PRICING_MATRIX = {
@@ -214,12 +216,25 @@ def split_pdf_by_pages(file_bytes, selected_pages, total_pages):
     remaining_pages = [p for p in range(1, total_pages + 1) if p not in selected_set]
     return (list(selected_pages), remaining_pages, pdf_selected, pdf_remaining)
 
+def _color_histogram(pix):
+    """Exact RGB contrast counts, with bounded temporary arrays per chunk."""
+    rgb = np.frombuffer(pix.samples_mv, dtype=np.uint8).reshape(-1, 3)
+    histogram = np.zeros(256, dtype=np.int64)
+    for start in range(0, len(rgb), 262144):
+        block = rgb[start:start + 262144]
+        low = np.minimum(np.minimum(block[:, 0], block[:, 1]), block[:, 2])
+        high = np.maximum(np.maximum(block[:, 0], block[:, 1]), block[:, 2])
+        histogram += np.bincount((high - low)[low < 242], minlength=256)
+    return histogram.tolist()
+
+
 @st.cache_data(show_spinner=False, max_entries=8)
-def analyze_pdf_pages(file_bytes, dpi=150):
+def analyze_pdf_pages(file_bytes, dpi=150, _show_progress=False):
     """Render each page once; retain coverage and color contrast histograms.
 
     A histogram makes mixed-page thresholds adjustable without rendering again.
-    White tolerance and measurement area match measure_printed_area.
+    White tolerance, resolution and measurement area stay unchanged.
+    Optional progress is owned here so Streamlit can safely replay cached UI.
     """
     if dpi < 1:
         raise ValueError('Parameter analisis area tidak valid.')
@@ -227,18 +242,25 @@ def analyze_pdf_pages(file_bytes, dpi=150):
         if doc.needs_pass or not len(doc):
             raise ValueError('PDF harus memiliki halaman dan tidak terkunci.')
         coverage, histograms, pixels = {}, {}, {}
-        for pno, page in enumerate(doc, start=1):
-            pix = page.get_pixmap(dpi=dpi, colorspace=fitz.csRGB, alpha=False)
-            samples = pix.samples
-            histogram = [0] * 256
-            for r, g, b in zip(samples[0::3], samples[1::3], samples[2::3]):
-                if r >= 242 and g >= 242 and b >= 242:
-                    continue
-                histogram[max(r, g, b) - min(r, g, b)] += 1
-            count = pix.width * pix.height
-            coverage[pno] = sum(histogram) * 100.0 / count
-            histograms[pno] = histogram
-            pixels[pno] = count
+        progress = st.progress(0.0, text=f'Menganalisis PDF · 0/{len(doc)} halaman') if _show_progress else None
+        started = last_update = time.monotonic()
+        try:
+            for pno, page in enumerate(doc, start=1):
+                pix = page.get_pixmap(dpi=dpi, colorspace=fitz.csRGB, alpha=False)
+                histogram = _color_histogram(pix)
+                count = pix.width * pix.height
+                coverage[pno] = sum(histogram) * 100.0 / count
+                histograms[pno] = histogram
+                pixels[pno] = count
+                del pix
+                now = time.monotonic()
+                if progress is not None and (pno == len(doc) or now - last_update >= 0.25):
+                    progress.progress(pno / len(doc), text=(
+                        f'Menganalisis PDF · {pno}/{len(doc)} halaman · {int(now - started)} detik'))
+                    last_update = now
+        finally:
+            if progress is not None:
+                progress.empty()
         return {'total': len(doc), 'coverage': coverage,
                 'histograms': histograms, 'pixels': pixels}
 
@@ -274,5 +296,6 @@ def process_and_split_pdf(file_bytes, force_bw, sens, min_pct, mode, total_p):
         colors = add_duplex_pairs(colors, total_p)
     colors, blacks, cb, bb = split_pdf_by_pages(file_bytes, tuple(colors), total_p)
     return colors, blacks, cb, bb, pure_color_pages, page_toner_pcts
+
 
 
