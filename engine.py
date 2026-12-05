@@ -214,36 +214,52 @@ def split_pdf_by_pages(file_bytes, selected_pages, total_pages):
     remaining_pages = [p for p in range(1, total_pages + 1) if p not in selected_set]
     return (list(selected_pages), remaining_pages, pdf_selected, pdf_remaining)
 
-@st.cache_data(show_spinner='Mengukur area tercetak dan mendeteksi halaman warna...')
-def measure_printed_area(file_bytes, sens=25, min_pct=0.10, dpi=150):
-    """Luas nonputih / luas halaman PDF; setiap piksel dihitung sekali.
+@st.cache_data(show_spinner=False, max_entries=8)
+def analyze_pdf_pages(file_bytes, dpi=150):
+    """Render each page once; retain coverage and color contrast histograms.
 
-    RGB >= 242 pada ketiga kanal dianggap putih (toleransi antialias/noise).
-    Klasifikasi warna terpisah: selisih kanal > sens dan luas warna >= min_pct.
-    Pengukuran menggunakan seluruh halaman yang dirender, termasuk bleed.
-    Nilai presisi disimpan; pembulatan hanya untuk tampilan.
+    A histogram makes mixed-page thresholds adjustable without rendering again.
+    White tolerance and measurement area match measure_printed_area.
     """
-    if not 0 <= sens <= 255 or not 0 <= min_pct <= 100 or dpi < 1:
+    if dpi < 1:
         raise ValueError('Parameter analisis area tidak valid.')
     with fitz.open(stream=file_bytes, filetype='pdf') as doc:
         if doc.needs_pass or not len(doc):
             raise ValueError('PDF harus memiliki halaman dan tidak terkunci.')
-        color_pages, coverage = [], {}
+        coverage, histograms, pixels = {}, {}, {}
         for pno, page in enumerate(doc, start=1):
             pix = page.get_pixmap(dpi=dpi, colorspace=fitz.csRGB, alpha=False)
             samples = pix.samples
-            printed = chromatic = 0
+            histogram = [0] * 256
             for r, g, b in zip(samples[0::3], samples[1::3], samples[2::3]):
                 if r >= 242 and g >= 242 and b >= 242:
                     continue
-                printed += 1
-                if max(r, g, b) - min(r, g, b) > sens:
-                    chromatic += 1
+                histogram[max(r, g, b) - min(r, g, b)] += 1
             count = pix.width * pix.height
-            coverage[pno] = printed * 100.0 / count
-            if chromatic > 0 and chromatic * 100.0 / count >= min_pct:
-                color_pages.append(pno)
-        return color_pages, coverage
+            coverage[pno] = sum(histogram) * 100.0 / count
+            histograms[pno] = histogram
+            pixels[pno] = count
+        return {'total': len(doc), 'coverage': coverage,
+                'histograms': histograms, 'pixels': pixels}
+
+
+def classify_pdf_pages(analysis, sens=25, min_pct=0.10):
+    if not 0 <= sens <= 255 or not 0 <= min_pct <= 100:
+        raise ValueError('Parameter analisis area tidak valid.')
+    pages = []
+    for pno, histogram in analysis['histograms'].items():
+        # Contrast is an integer; strictly greater than the threshold.
+        chromatic = sum(histogram[int(sens) + 1:])
+        if chromatic > 0 and chromatic * 100.0 / analysis['pixels'][pno] >= min_pct:
+            pages.append(pno)
+    return sorted(pages)
+
+
+@st.cache_data(show_spinner='Mengukur area tercetak dan mendeteksi halaman warna...', max_entries=8)
+def measure_printed_area(file_bytes, sens=25, min_pct=0.10, dpi=150):
+    """Nonwhite area / rendered PDF page; each pixel counted only once."""
+    analysis = analyze_pdf_pages(file_bytes) if dpi == 150 else analyze_pdf_pages(file_bytes, dpi)
+    return classify_pdf_pages(analysis, sens, min_pct), analysis['coverage']
 
 
 @st.cache_data(show_spinner='Mendeteksi warna dan memisahkan PDF...')
@@ -258,3 +274,4 @@ def process_and_split_pdf(file_bytes, force_bw, sens, min_pct, mode, total_p):
         colors = add_duplex_pairs(colors, total_p)
     colors, blacks, cb, bb = split_pdf_by_pages(file_bytes, tuple(colors), total_p)
     return colors, blacks, cb, bb, pure_color_pages, page_toner_pcts
+

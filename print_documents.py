@@ -150,7 +150,8 @@ def build_documents(*, title, customer, version, size, paper, mode, binding,
                     qty, color, bw, result, dp_percent, paid=0, notes='',
                     preflight_status=None, full_color=False, service='',
                     address='', shipping_vendor='', shipping_fee=None,
-                    extra_fee=0, extra_note='', payment_scheme='DP lalu pelunasan'):
+                    extra_fee=0, extra_note='', payment_scheme='DP lalu pelunasan',
+                    print_method=''):
     """Teks identik untuk pratinjau, salin WhatsApp, dan unduhan TXT."""
     if payment_scheme not in PAYMENT_SCHEMES:
         raise ValueError('Skema pembayaran tidak dikenali.')
@@ -174,6 +175,7 @@ def build_documents(*, title, customer, version, size, paper, mode, binding,
         f'Layanan: {service.strip() or f"Cetak buku {qty} eksemplar"}', '',
         f'Judul: {title}', '',
         f'Spesifikasi: {size} | {paper} | {mode} | {binding}',
+        *([f'Cara cetak: {print_method}'] if print_method else []),
         f'Isi: {color} halaman warna + {bw} halaman BW',
         f'Harga cetak/eks: {rupiah(r["unit"])}',
         f'Jumlah cetak: {qty} eksemplar',
@@ -264,4 +266,5 @@ def build_documents(*, title, customer, version, size, paper, mode, binding,
             message += ['Pesanan masuk ke proses produksi setelah berkas siap cetak disetujui dan bukti transfer diterima.']
     invoice = '\n'.join([heading, '', *shared, *payments, '', *message, '', 'Terima kasih 🙏😊', '', *context])
     return estimate, invoice
+
 

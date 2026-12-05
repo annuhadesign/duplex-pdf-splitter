@@ -8,7 +8,7 @@ from urllib.parse import quote
 import fitz
 import streamlit as st
 from engine import (
-    measure_printed_area,
+    measure_printed_area, analyze_pdf_pages,
     PRINT_CHOICES, SPLIT_CHOICES, print_job_signature, analyze_print_job,
     parse_page_input,
     add_duplex_pairs,
@@ -28,6 +28,8 @@ from print_documents import (build_documents, safe_filename, with_adjustment, wi
                              invoice_totals, SHIPPING_VENDORS, PAYMENT_SCHEMES)
 from text_export import render_text_export
 from quantity_offers import render_quantity_offers
+from print_comparison import (LABELS as ROUTE_NAMES, route_assignments, comparison_quotes,
+                              render_choices, render_route_offers, render_route_costs, selected_route_label)
 from pricing import PRICING_KEY, get_policy, validate_pricing, calculate_margin, ROUTE_LABELS
 from production_costs import COST_KEY
 from production_costs_ui import (edit_costs, render_production, render_simulation,
@@ -64,7 +66,7 @@ MENU = {
 MENU = {key: MENU[key] for key in ('Deteksi Warna PDF', 'Kalkulator Cepat', 'Admin Tarif')}
 MENU_LABELS.update({'Deteksi Warna PDF': 'Hitung Harga Cetak', 'Kalkulator Cepat': 'Estimasi Tanpa PDF'})
 MENU_HELP.update({
-    'Deteksi Warna PDF': 'Unggah PDF, pilih cara cetak, lalu hitung harga. Pemilahan otomatis dan manual tersedia di sini.',
+    'Deteksi Warna PDF': 'Unggah PDF dan bandingkan tiga harga sekaligus. Pilih cara cetak di Harga & penawaran; pemilahan otomatis dan manual tersedia di sana.',
     'Kalkulator Cepat': 'Perkirakan harga dari jumlah halaman tanpa mengunggah PDF.',
 })
 
@@ -1018,6 +1020,17 @@ iframe[title="pdf_reader.litnus_pdf_reader"] {border:0!important;border-radius:1
  .st-key-result_navigation [role="tab"]:not([role="tabpanel"] [role="tab"]) p{font-size:.7rem!important;overflow-wrap:normal!important;word-break:normal!important;}
 }
 
+/* Route comparison cards. */
+[class*="st-key-route_card_"]{padding:18px!important;border:1px solid #b8d4ce!important;border-radius:17px!important;background:#f7fcfa!important;}
+[class*="st-key-route_card_"]:has(.route-badge.active){border:2px solid #0b8076!important;background:#eef9f5!important;}
+.route-badge{font-size:.73rem;font-weight:600;color:#58726c;min-height:22px;}
+.route-badge.active{color:#08796f;}
+.route-title{font-size:1.15rem!important;color:#184f47!important;margin:0!important;padding:.1rem 0!important;}
+.route-price{font-size:1.8rem;font-weight:750;color:#087e75;white-space:nowrap;}
+.route-price small{font-size:.8rem;font-weight:500;margin-left:4px;}
+[class*="st-key-route_card_"] [data-testid="stButton"] button{min-height:46px!important;}
+@media(max-width:1200px){.route-price{font-size:1.5rem;}.route-title{font-size:1rem!important;}}
+
 /* Reserve one visible reading area while iframe panels negotiate their height. */
 .st-key-result_navigation [role="tabpanel"]{
  min-height:calc(var(--canvas-height) - 2 * var(--canvas-inset) - 4rem)!important;
@@ -1051,12 +1064,18 @@ def draft_widget(widget, field, label, *args, **kwargs):
     return value
 
 
+def choose_pdf_route(route):
+    st.session_state['pdf_selected_route'] = route
+
+
 def reset_prelim_and_selection(method_name):
     for m in {method_name, 'Pilih halaman manual', 'Analisis warna otomatis'}:
         st.session_state[f'draft:{m}:roman'] = 0
         st.session_state[f'widget:draft:{m}:roman'] = 0
         st.session_state[f'draft:{m}:selection'] = ''
         st.session_state[f'widget:draft:{m}:selection'] = ''
+    st.session_state.pop('pdf_comparison_analysis', None)
+    st.session_state.pop('pdf_selected_route', None)
     st.session_state.pop('print_job', None)
     st.session_state.pop('analysis', None)
     st.session_state.pop('fc_toner_analysis', None)
@@ -1445,6 +1464,9 @@ with col_main:
             split_method = SPLIT_CHOICES[0]
             pair = True
             job = None
+            pdf_analysis = None
+            entries = None
+            selected_route = None
             manual_toner_pct = 35.0
             sensitivity = 25
             pct = 0.10
@@ -1479,40 +1501,8 @@ with col_main:
                         st.caption(f'📄 Berkas aktif: **{uploaded[0]}**')
                         st.button('Lepas PDF', key=f'remove:{method}', on_click=remove_pdf, args=(upload_key, pdf_key, method))
 
-                    st.markdown('**2. Pilih cara cetak**')
-                    print_choice = draft_widget(
-                        st.radio, 'print_choice', 'Cara cetak', options=PRINT_CHOICES,
-                        index=0, label_visibility='collapsed',
-                    )
-                    force = print_choice == PRINT_CHOICES[0]
-                    full_color_complexity_mode = print_choice == PRINT_CHOICES[1]
-                    descriptions = {
-                        PRINT_CHOICES[0]: 'Semua halaman masuk mesin BW. Harga dihitung dari HPP dan target margin BW.',
-                        PRINT_CHOICES[1]: 'Semua halaman masuk Xerox C70. Cakupan area tercetak menentukan HPP; harga mengikuti target margin C70.',
-                        PRINT_CHOICES[2]: 'Halaman warna masuk Xerox C70; halaman lainnya masuk mesin BW.',
-                    }
-                    st.caption(descriptions[print_choice])
-                    if print_choice == PRINT_CHOICES[2]:
-                        split_method = draft_widget(st.radio, 'split_method', 'Tentukan halaman warna',
-                                                     options=SPLIT_CHOICES, horizontal=True)
-                        if split_method == SPLIT_CHOICES[0]:
-                            with st.expander('Sesuaikan deteksi'):
-                                st.caption('Ubah hanya jika hasil pemilahan belum sesuai. Pengaturan ini tidak mengubah pengukuran luas area nonputih.')
-                                sensitivity = draft_widget(st.slider, 'sensitivity', 'Batas Kontras Warna',
-                                                           min_value=5, max_value=50, value=25, step=5)
-                                pct = draft_widget(st.slider, 'pct', 'Batas Minimum Area Warna (%)',
-                                                   min_value=0.01, max_value=5.00, value=0.10, step=0.05)
-                        else:
-                            selection = draft_widget(st.text_area, 'selection', 'Nomor halaman yang dicetak berwarna',
-                                                       placeholder='Contoh: 1, 5, 10-15')
-                            st.caption('Nomor mengikuti urutan halaman PDF mulai dari 1. Kosongkan jika seluruh halaman dicetak BW.')
-                            with st.expander('Penomoran Romawi & pasangan duplex'):
-                                roman = draft_widget(st.number_input, 'roman', 'Jumlah halaman awal Romawi',
-                                                     min_value=0, value=0, step=1,
-                                                     help='Jika diisi 6, input 1 menunjuk halaman PDF ke-7. Gunakan i-vi untuk halaman awal.')
-                                pair = draft_widget(st.checkbox, 'pair', 'Sertakan pasangan halaman saat duplex', value=True)
-                                if not pair:
-                                    st.warning('Pasangan tidak disertakan. Atur ulang imposition/urutan sisi saat mencetak duplex agar halaman tidak tertukar.')
+                    st.caption('Satu analisis untuk semua BW, semua C70, dan campuran. '
+                               'Bandingkan harga lalu pilih cara cetak di Harga & penawaran.')
 
                 else:
                     with st.container(key='accent_title'):
@@ -1594,7 +1584,7 @@ with col_main:
                         st.caption('Nilai 0% tidak mengubah harga. Hanya diskon khusus di atas 0% yang dicantumkan pada estimasi dan nota pelanggan.')
 
                 if method != 'Jumlah halaman saja':
-                    run_analysis_clicked = st.button('Hitung Harga Cetak', type='primary', disabled=not uploaded,
+                    run_analysis_clicked = st.button('Analisis & bandingkan harga', type='primary', disabled=not uploaded,
                                                      use_container_width=True, key='calculate-pdf-job')
                 if uploaded:
                     data = uploaded[1]
@@ -1603,25 +1593,18 @@ with col_main:
                         geometry_report = inspect_cached(data)
                         preflight_result = compare_pdf(geometry_report, target_mm, required_bleed)
                         st.caption(f'Total terdeteksi: **{total} halaman PDF**')
-                        signature = print_job_signature(data, print_choice, split_method, mode,
-                                                        sensitivity, pct, selection, roman, pair)
-                        saved = st.session_state.get('print_job')
+                        pdf_digest = hashlib.sha256(data).hexdigest()
+                        saved = st.session_state.get('pdf_comparison_analysis')
                         if run_analysis_clicked:
-                            with st.spinner('Menghitung halaman, cakupan HPP, dan menyiapkan PDF...'):
-                                job = analyze_print_job(data, signature)
-                            st.session_state['print_job'] = (signature, job)
-                        elif saved and saved[0] == signature:
-                            job = saved[1]
+                            with st.spinner('Menganalisis PDF sekali untuk tiga cara cetak...'):
+                                pdf_analysis = analyze_pdf_pages(data)
+                            st.session_state['pdf_comparison_analysis'] = (pdf_digest, pdf_analysis)
+                        elif saved and saved[0] == pdf_digest:
+                            pdf_analysis = saved[1]
                         else:
-                            st.info('Klik Hitung Harga Cetak untuk melihat hasil sesuai pilihan ini.')
-                        if job:
-                            colors, blacks = job['colors'], job['blacks']
-                            cb, bb = job['color_pdf'], job['bw_pdf']
-                            page_toner_pcts = job['coverage']
-                            color, bw = len(colors), len(blacks)
-                            if job['added_pairs']:
-                                st.info(f'Duplex: {len(job["added_pairs"])} halaman pasangan ikut masuk mesin warna. '
-                                        'Jumlah dan harga di bawah sudah mengikuti penyesuaian ini.')
+                            st.info('Klik Analisis & bandingkan harga untuk menampilkan tiga pilihan harga.')
+                        if pdf_analysis:
+                            st.caption('Analisis tersedia · harga mengikuti spesifikasi dan jumlah cetak terbaru.')
                     except (ValueError, RuntimeError) as e:
                         st.error(str(e))
                         st.stop()
@@ -1636,227 +1619,290 @@ with col_main:
             color, bw = color + bw, 0
 
         with price_tab, st.container(key='calculation_results'):
-            pricing_route = (None if method == 'Jumlah halaman saja' else
-                             'c70' if full_color_complexity_mode else
-                             'mixed' if print_choice == PRINT_CHOICES[2] else 'bw')
-            total_pages_count = color + bw
-            color_ratio_pct = int(round((color / total_pages_count) * 100)) if total_pages_count > 0 else 0
-            bw_ratio_pct = 100 - color_ratio_pct if total_pages_count > 0 else 100
+            total_pages_count = 0
+            pricing_route = None
+            if method != 'Jumlah halaman saja':
+                if pdf_analysis:
+                    with st.expander('Atur halaman campuran', expanded=False):
+                        st.caption('Pengaturan ini hanya mengubah opsi Campuran BW + C70. Harga semua BW dan semua C70 tetap memakai seluruh halaman.')
+                        split_method = draft_widget(st.radio, 'split_method', 'Tentukan halaman warna',
+                                                    options=SPLIT_CHOICES, horizontal=True)
+                        if split_method == SPLIT_CHOICES[0]:
+                            sensitivity = draft_widget(st.slider, 'sensitivity', 'Batas Kontras Warna',
+                                                       min_value=5, max_value=50, value=25, step=5)
+                            pct = draft_widget(st.slider, 'pct', 'Batas Minimum Area Warna (%)',
+                                               min_value=0.01, max_value=5.00, value=0.10, step=0.05)
+                            st.caption('Pengukuran area nonputih tetap sama. Pada duplex, pasangan depan-belakang ikut masuk mesin yang sama.')
+                        else:
+                            selection = draft_widget(st.text_area, 'selection', 'Nomor halaman yang dicetak berwarna',
+                                                     placeholder='Contoh: 1, 5, 10-15')
+                            st.caption('Nomor mengikuti urutan PDF mulai dari 1. Kosongkan untuk menempatkan seluruh halaman campuran di mesin BW.')
+                            roman = draft_widget(st.number_input, 'roman', 'Jumlah halaman awal Romawi', min_value=0, value=0, step=1,
+                                                 help='Jika diisi 6, input 1 menunjuk halaman PDF ke-7. Gunakan i-vi untuk halaman awal.')
+                            pair = draft_widget(st.checkbox, 'pair', 'Sertakan pasangan halaman saat duplex', value=True)
+                            if not pair and mode.startswith('Duplex'):
+                                st.warning('Pasangan tidak disertakan. Atur ulang imposition/urutan sisi saat mencetak agar halaman tidak tertukar.')
+                    jobs = route_assignments(pdf_analysis, mode, split_method, sensitivity=sensitivity,
+                                             min_pct=pct, selection=selection, roman=roman, pair=pair)
+                    entries = comparison_quotes(config, jobs, size, paper, mode, binding, qty, special_discount_pct)
+                    selected_route = st.session_state.get('pdf_selected_route')
+                    if selected_route not in entries:
+                        selected_route = None
+                    render_choices(entries, qty, selected_route, choose_pdf_route)
+                    if selected_route and not entries[selected_route]['error']:
+                        job = entries[selected_route]['job']
+                        colors, blacks = job['colors'], job['blacks']
+                        color, bw = len(colors), len(blacks)
+                        page_toner_pcts = pdf_analysis['coverage']
+                        print_choice = PRINT_CHOICES[{'bw': 0, 'c70': 1, 'mixed': 2}[selected_route]]
+                        full_color_complexity_mode = selected_route == 'c70'
+                        if selected_route == 'bw':
+                            cb, bb = None, data
+                        elif selected_route == 'c70':
+                            cb, bb = data, None
+                        else:
+                            _, _, cb, bb = split_pdf_by_pages(data, tuple(colors), pdf_analysis['total'])
+                        if job['added_pairs']:
+                            st.caption(f'Duplex: {len(job["selected_colors"])} halaman dipilih + {len(job["added_pairs"])} pasangan = {color} halaman C70.')
+                    elif selected_route:
+                        st.error('Pilihan pesanan belum valid. Perbaiki pengaturan atau pilih cara cetak lain sebelum membuat nota.')
+                else:
+                    st.info('Unggah PDF dan jalankan analisis untuk membandingkan tiga cara cetak.')
 
-            with st.container(key='card_total'):
-                try:
-                    r = calculate_with_toner_complexity(
-                        config,
-                        size,
-                        paper,
-                        mode,
-                        binding,
-                        qty,
-                        color,
-                        bw,
-                        override=None,
-                        full_color_complexity_mode=full_color_complexity_mode,
-                        page_toner_pcts=page_toner_pcts,
-                        color_pages_list=colors if page_toner_pcts and not full_color_complexity_mode else None,
-                        print_route=pricing_route,
-                    ) if total_pages_count > 0 else {
-                        'unit': 0, 'total': 0, 'dp': 0, 'discount': 0, 'finishing_discount': 0,
-                        'finishing': 0, 'color_rate': 0, 'bw_rate': 0, 'full': 0,
-                        'avg_toner_pct': 0.0, 'toner_savings_total': 0, 'toner_savings_unit': 0, 'avg_page_rate': 0,
-                    }
-                except (ValueError, KeyError, TypeError) as exc:
-                    st.error(f'Harga belum dapat dihitung: {exc}')
-                    st.stop()
+            if method == 'Jumlah halaman saja' or job is not None:
+                pricing_route = None if method == 'Jumlah halaman saja' else entries[selected_route]['base']['pricing_route']
+                total_pages_count = color + bw
+                color_ratio_pct = int(round((color / total_pages_count) * 100)) if total_pages_count > 0 else 0
+                bw_ratio_pct = 100 - color_ratio_pct if total_pages_count > 0 else 100
 
-                try:
-                    r = with_special_discount(r, special_discount_pct if total_pages_count else 0, qty, config['dp'])
-                except ValueError as exc:
-                    st.error(str(exc))
-                    st.info('Kurangi diskon pada bagian Diskon khusus admin. Nota belum dapat dibuat untuk diskon ini.')
-                    st.stop()
-                r = with_adjustment(r, adjustment_fee if total_pages_count else 0, config['dp'])
-                if uploaded and total_pages_count == 0:
-                    st.info('Ukuran berkas sudah diperiksa. Klik Hitung Harga Cetak untuk menghitung pilihan cetak saat ini.')
-                elif total_pages_count:
-                    st.caption(f'Subtotal cetak {rp(r["subtotal"])} · penyesuaian sekali/order {rp(r["adjustment"])}')
-                    st.caption(f'Harga kalkulasi {rp(r["unit_before_rounding"])}/eks → '
-                               f'harga normal {rp(r["unit_normal"])}/eks setelah pembulatan ke atas ke ribuan.')
-                    st.caption(f'Diskon oplah {r["volume_discount_pct"]:.2f}% '
-                               f'({rp(r["volume_discount_unit"])}/eks) → {rp(r["unit_after_volume"])}/eks.')
-                    if r['volume_discount_capped']:
-                        st.info('Diskon oplah dibatasi pada harga minimum aman agar margin tetap terjaga.')
-                    if special_discount_pct > 0:
-                        st.caption(f'Harga sebelum diskon khusus {rp(r["unit_before_special"])}/eks · '
-                                   f'diskon khusus {special_discount_pct}% = {rp(r["special_discount_unit"])}/eks · '
-                                   f'harga akhir {rp(r["unit"])}/eks. Potongan dibulatkan ke rupiah terdekat per eks.')
+                with st.container(key='card_total'):
+                    try:
+                        r = calculate_with_toner_complexity(
+                            config,
+                            size,
+                            paper,
+                            mode,
+                            binding,
+                            qty,
+                            color,
+                            bw,
+                            override=None,
+                            full_color_complexity_mode=full_color_complexity_mode,
+                            page_toner_pcts=page_toner_pcts,
+                            color_pages_list=colors if page_toner_pcts and not full_color_complexity_mode else None,
+                            print_route=pricing_route,
+                        ) if total_pages_count > 0 else {
+                            'unit': 0, 'total': 0, 'dp': 0, 'discount': 0, 'finishing_discount': 0,
+                            'finishing': 0, 'color_rate': 0, 'bw_rate': 0, 'full': 0,
+                            'avg_toner_pct': 0.0, 'toner_savings_total': 0, 'toner_savings_unit': 0, 'avg_page_rate': 0,
+                        }
+                    except (ValueError, KeyError, TypeError) as exc:
+                        st.error(f'Harga belum dapat dihitung: {exc}')
+                        st.stop()
 
-                st.markdown(
-                    f'<div class="card-header-row">'
-                    f'<h3 class="card-title">Statistik &amp; Ringkasan Biaya</h3>' 
-                    f'<span class="card-action-link">{size.split()[0]} • {paper}</span>'
-                    f'</div>'
-                    f'<div style="background: rgba(255,255,255,0.52); border: 1px solid rgba(255,255,255,0.82); border-radius: 18px; padding: 1rem 1rem; margin-bottom: 0.9rem;">'
-                    f'<div class="stat-bar-track">'
-                    f'<div class="stat-bar-fill-teal" style="width: {bw_ratio_pct}%;"></div>'
-                    f'<div class="stat-bar-fill-pink" style="width: {color_ratio_pct}%;"></div>'
-                    f'</div>'
-                    f'<div class="page-stats-grid">'
-                    f'<div><div style="font-size: 0.62rem; font-weight: 600; color: #526c6d;">TOTAL HAL</div><div style="font-size: 0.98rem; font-weight: 700; color: #162627;">{total_pages_count}</div></div>'
-                    f'<div><div style="font-size: 0.62rem; font-weight: 600; color: #526c6d;">HITAM PUTIH</div><div style="font-size: 0.98rem; font-weight: 700; color: #0d7a76;">{bw}</div></div>'
-                    f'<div><div style="font-size: 0.62rem; font-weight: 600; color: #526c6d;">WARNA</div><div style="font-size: 0.98rem; font-weight: 700; color: #e25c86;">{color}</div></div>'
-                    f'<div><div style="font-size: 0.62rem; font-weight: 600; color: #526c6d;">DISKON OPLAH</div><div style="font-size: 0.98rem; font-weight: 700; color: #0d7a76;">{r.get("volume_discount_pct", 0):.2f}%</div></div>'
-                    f'<div><div style="font-size: 0.62rem; font-weight: 600; color: #526c6d;">DISKON KHUSUS</div><div style="font-size: 0.98rem; font-weight: 700; color: #0d7a76;">{r.get("special_discount_pct", 0):g}%</div></div>'
-                    f'</div>'
+                    try:
+                        r = with_special_discount(r, special_discount_pct if total_pages_count else 0, qty, config['dp'])
+                    except ValueError as exc:
+                        st.error(str(exc))
+                        st.info('Kurangi diskon pada bagian Diskon khusus admin. Nota belum dapat dibuat untuk diskon ini.')
+                        st.stop()
+                    r = with_adjustment(r, adjustment_fee if total_pages_count else 0, config['dp'])
+                    if uploaded and total_pages_count == 0:
+                        st.info('Ukuran berkas sudah diperiksa. Klik Hitung Harga Cetak untuk menghitung pilihan cetak saat ini.')
+                    elif total_pages_count:
+                        st.caption(f'Subtotal cetak {rp(r["subtotal"])} · penyesuaian sekali/order {rp(r["adjustment"])}')
+                        st.caption(f'Harga kalkulasi {rp(r["unit_before_rounding"])}/eks → '
+                                   f'harga normal {rp(r["unit_normal"])}/eks setelah pembulatan ke atas ke ribuan.')
+                        st.caption(f'Diskon oplah {r["volume_discount_pct"]:.2f}% '
+                                   f'({rp(r["volume_discount_unit"])}/eks) → {rp(r["unit_after_volume"])}/eks.')
+                        if r['volume_discount_capped']:
+                            st.info('Diskon oplah dibatasi pada harga minimum aman agar margin tetap terjaga.')
+                        if special_discount_pct > 0:
+                            st.caption(f'Harga sebelum diskon khusus {rp(r["unit_before_special"])}/eks · '
+                                       f'diskon khusus {special_discount_pct}% = {rp(r["special_discount_unit"])}/eks · '
+                                       f'harga akhir {rp(r["unit"])}/eks. Potongan dibulatkan ke rupiah terdekat per eks.')
+
+                    st.markdown(
+                        f'<div class="card-header-row">'
+                        f'<h3 class="card-title">Statistik &amp; Ringkasan Biaya</h3>'
+                        f'<span class="card-action-link">{size.split()[0]} • {paper}</span>'
+                        f'</div>'
+                        f'<div style="background: rgba(255,255,255,0.52); border: 1px solid rgba(255,255,255,0.82); border-radius: 18px; padding: 1rem 1rem; margin-bottom: 0.9rem;">'
+                        f'<div class="stat-bar-track">'
+                        f'<div class="stat-bar-fill-teal" style="width: {bw_ratio_pct}%;"></div>'
+                        f'<div class="stat-bar-fill-pink" style="width: {color_ratio_pct}%;"></div>'
+                        f'</div>'
+                        f'<div class="page-stats-grid">'
+                        f'<div><div style="font-size: 0.62rem; font-weight: 600; color: #526c6d;">TOTAL HAL</div><div style="font-size: 0.98rem; font-weight: 700; color: #162627;">{total_pages_count}</div></div>'
+                        f'<div><div style="font-size: 0.62rem; font-weight: 600; color: #526c6d;">HITAM PUTIH</div><div style="font-size: 0.98rem; font-weight: 700; color: #0d7a76;">{bw}</div></div>'
+                        f'<div><div style="font-size: 0.62rem; font-weight: 600; color: #526c6d;">WARNA</div><div style="font-size: 0.98rem; font-weight: 700; color: #e25c86;">{color}</div></div>'
+                        f'<div><div style="font-size: 0.62rem; font-weight: 600; color: #526c6d;">DISKON OPLAH</div><div style="font-size: 0.98rem; font-weight: 700; color: #0d7a76;">{r.get("volume_discount_pct", 0):.2f}%</div></div>'
+                        f'<div><div style="font-size: 0.62rem; font-weight: 600; color: #526c6d;">DISKON KHUSUS</div><div style="font-size: 0.98rem; font-weight: 700; color: #0d7a76;">{r.get("special_discount_pct", 0):g}%</div></div>'
+                        f'</div>'
+                        f'</div>',
+                        unsafe_allow_html=True,
+                    )
+
+                    if total_pages_count > 0:
+                        st.caption(f'Harga minimum {rp(r["minimum_unit"])}/eks · sisa batas diskon khusus {r["max_discount_pct"]:.2f}% '
+                                   f'dari harga setelah diskon oplah {rp(r["unit_before_special"])}/eks.')
+                        if r['coverage_assumed_full']:
+                            st.warning('Cakupan warna belum tersedia: estimasi toner memakai cakupan 100%. Unggah PDF untuk harga sesuai isi.')
+                        if full_color_complexity_mode:
+                            st.success(f'Seluruh {total_pages_count} halaman dicetak di Xerox C70 · Harga jual {rp(r["unit"])}/eks')
+                            st.caption(f'Area nonputih rata-rata {r["avg_toner_pct"]}% menentukan HPP toner. '
+                                       f'Target margin dasar {r["target_margin_pct"]:g}%; harga akhir termasuk pembulatan dan diskon khusus.')
+                        else:
+                            st.success(f'{color} halaman ke mesin warna · {bw} halaman ke mesin BW · Harga jual {rp(r["unit"])}/eks')
+
+                    if total_pages_count > 0:
+                        if cb or bb:
+                            if cb and bb:
+                                cp1, cp2 = st.columns(2)
+                            else:
+                                cp1 = cp2 = st.container()
+                            if cb:
+                                with cp1:
+                                    with st.container(key='dl_pdf_color'):
+                                        st.download_button('PDF lengkap — cetak C70' if full_color_complexity_mode else 'PDF Warna', cb,
+                                                           f'{title}_C70_Lengkap.pdf' if full_color_complexity_mode else f'{title}_Warna.pdf',
+                                                           'application/pdf', use_container_width=True)
+                            if bb:
+                                with cp2:
+                                    with st.container(key='dl_pdf_bw'):
+                                        st.download_button('PDF untuk mesin BW', bb, f'{title}_BW.pdf', 'application/pdf', use_container_width=True)
+                                        st.caption('Cetak file ini dengan mode BW/grayscale di driver mesin. PDF mempertahankan isi sumber.')
+
+                svg_pie = icon_svg('<path d="M21.21 15.89A10 10 0 1 1 8 2.83"/><path d="M22 12A10 10 0 0 0 12 2v10z"/>', '#ffffff', 24)
+                svg_tag = icon_svg('<line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/>', '#ffffff', 24)
+                svg_wallet = icon_svg('<rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/>', '#ffffff', 24)
+                svg_star = icon_svg('<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>', '#ffffff', 24)
+
+                stat_label_1 = 'AREA TERCETAK' if full_color_complexity_mode else 'RASIO WARNA'
+                stat_val_1 = f'{r["avg_toner_pct"]}%' if full_color_complexity_mode else f'{color_ratio_pct}%'
+
+                # Isi ringkasan setelah membaca kolom pengiriman agar total selalu sinkron.
+                invoice_stats = st.empty()
+                bill = invoice_totals(r, config['dp'])
+                payment_scheme = PAYMENT_SCHEMES[0]
+
+                if total_pages_count > 0:
+                    with document_tab, st.container(key='card_documents'):
+                        st.subheader('Estimasi & nota')
+                        doc_form, doc_preview, doc_visual = st.tabs(['Data pemesan & pembayaran', 'Pratinjau & salin', 'Nota HTML & gambar'])
+                        with doc_form:
+                            customer_col, service_col = st.columns(2)
+                            customer = draft_widget(customer_col.text_input, 'customer', 'Nama pemesan', value='', placeholder='Nama pelanggan / instansi')
+                            service = draft_widget(service_col.text_input, 'invoice_service', 'Layanan (opsional)', value='',
+                                                   placeholder='Otomatis: Cetak buku sesuai jumlah eksemplar')
+                            payment_scheme = draft_widget(
+                                st.selectbox, 'payment_scheme', 'Skema pembayaran', options=PAYMENT_SCHEMES,
+                                format_func=lambda value: f'DP {config["dp"]}% lalu pelunasan' if value == PAYMENT_SCHEMES[0] else value,
+                            )
+                            with st.expander('Alamat, kurir & estimasi ongkir', expanded=False):
+                                address = draft_widget(st.text_area, 'shipping_address', 'Alamat pengiriman', value='', height=90,
+                                                       placeholder='Nama jalan, nomor rumah, desa/kelurahan, kecamatan, kota/kabupaten')
+                                vendor_choice = draft_widget(st.selectbox, 'shipping_vendor', 'Vendor kurir', options=SHIPPING_VENDORS)
+                                shipping_vendor = vendor_choice
+                                if vendor_choice == 'Lainnya':
+                                    shipping_vendor = draft_widget(st.text_input, 'shipping_vendor_other', 'Nama kurir lainnya', value='')
+                                shipping_known = draft_widget(st.checkbox, 'shipping_known', 'Estimasi ongkir & packing sudah diketahui', value=False)
+                                shipping_value = draft_widget(
+                                    st.number_input, 'shipping_fee', 'Estimasi ongkir & packing (Rp)',
+                                    min_value=0, value=0, step=1000, disabled=not shipping_known,
+                                    help='Isi tarif secara manual. Rp0 hanya dipakai jika ongkir gratis atau ambil sendiri.',
+                                )
+                                shipping_fee = shipping_value if shipping_known else None
+                                st.caption('Ongkir belum dihitung otomatis dari alamat. Isi nominal yang sudah diperoleh dari kurir.')
+                                if shipping_known and not address.strip() and vendor_choice != 'Ambil sendiri':
+                                    st.info('Alamat pengiriman belum diisi. Lengkapi sebelum mengirim invoice kepada pelanggan.')
+                            with st.expander('Biaya lain-lain'):
+                                if r['adjustment']:
+                                    st.caption(f'Penyesuaian berkas {rp(r["adjustment"])} sudah masuk tagihan; jangan dimasukkan ulang.')
+                                extra_fee = draft_widget(st.number_input, 'invoice_extra_fee', 'Biaya tambahan lainnya (Rp)',
+                                                         min_value=0, value=0, step=1000,
+                                                         help='Di luar penyesuaian berkas dan ongkir yang sudah dicatat.')
+                                extra_note = draft_widget(st.text_input, 'invoice_extra_note', 'Keterangan biaya tambahan', value='',
+                                                          placeholder='Contoh: layanan tambahan')
+                            paid = draft_widget(st.number_input, 'paid', 'Pembayaran yang sudah diterima (Rp)', min_value=0, value=0, step=1000,
+                                                help='Isi total pembayaran aktual yang diterima, termasuk DP dan pelunasan. Memilih skema tidak menandai lunas otomatis.')
+                            notes = draft_widget(st.text_area, 'document_notes', 'Catatan untuk pelanggan', value='', height=80)
+                            bill = invoice_totals(r, config['dp'], shipping_fee=shipping_fee, extra_fee=extra_fee, paid=paid)
+                            if payment_scheme == PAYMENT_SCHEMES[0]:
+                                st.caption(f'DP minimal {config["dp"]}%: {rp(bill["minimum_dp"])} dari layanan dan biaya lain-lain, tanpa ongkir. Ongkir dibayar saat pelunasan.')
+                            if not bill['shipping_known']:
+                                st.info('Ongkir belum dihitung. Total dan sisa tagihan sementara belum termasuk ongkir.')
+                            if bill['settled']:
+                                st.success('LUNAS — seluruh nominal tagihan saat ini sudah dibayar.')
+                            elif bill['balance'] == 0:
+                                st.info('Biaya layanan sudah dibayar; menunggu perhitungan ongkir.')
+                            else:
+                                st.caption(f'Sisa tagihan: {rp(bill["balance"])}')
+                            if bill['excess']:
+                                excess_label = 'Kelebihan pembayaran' if bill['shipping_known'] else 'Saldo pembayaran untuk ongkir/konfirmasi'
+                                st.info(f'{excess_label}: {rp(bill["excess"])}.')
+                        with doc_preview:
+                            receipt, invoice = build_documents(
+                                title=title, customer=customer, version=version, size=print_size_label, paper=paper,
+                                mode=mode, binding=binding, qty=qty, color=color, bw=bw, result=r, dp_percent=config['dp'],
+                                paid=paid, notes=notes, preflight_status=preflight_result['status'] if preflight_result else None,
+                                full_color=full_color_complexity_mode, service=service, address=address,
+                                print_method=selected_route_label(selected_route, job) if selected_route else '',
+                                shipping_vendor=shipping_vendor, shipping_fee=shipping_fee,
+                                extra_fee=extra_fee, extra_note=extra_note, payment_scheme=payment_scheme,
+                            )
+                            document_kind = render_text_export(receipt, invoice, safe_filename(title), key=f'documents:{method}')
+                            is_invoice = document_kind == 'invoice'
+                            st.download_button(
+                                'Unduh Nota TXT' if is_invoice else 'Unduh Estimasi TXT',
+                                invoice if is_invoice else receipt,
+                                f'{"Nota" if is_invoice else "Estimasi"}_{safe_filename(title)}.txt',
+                                'text/plain; charset=utf-8', key=f'download-document:{method}', use_container_width=True,
+                            )
+
+                        with doc_visual:
+                            from invoice_export import render_invoice_export
+                            render_invoice_export(invoice, uploaded[0] if uploaded else title,
+                                                  customer, key=f'invoice-visual:{method}')
+
+                invoice_total_label = 'TOTAL TAGIHAN' if bill['shipping_known'] else 'TOTAL SEMENTARA'
+                invoice_payment_label = f'DP MIN. ({config["dp"]}%)' if payment_scheme == PAYMENT_SCHEMES[0] else 'KURANG BAYAR'
+                invoice_payment_amount = bill['minimum_dp'] if payment_scheme == PAYMENT_SCHEMES[0] else bill['balance']
+                invoice_stats.markdown(
+                    f'<div class="stat-grid-4">'
+                    f'<div class="stat-glass-box"><div class="stat-badge purple">{svg_pie}</div><div class="stat-meta"><span class="stat-meta-label">{stat_label_1}</span><span class="stat-meta-val">{stat_val_1}</span></div></div>'
+                    f'<div class="stat-glass-box"><div class="stat-badge pink">{svg_tag}</div><div class="stat-meta"><span class="stat-meta-label">{invoice_total_label}</span><span class="stat-meta-val" style="font-size: 1.18rem;">{rp(bill["total"])}</span></div></div>'
+                    f'<div class="stat-glass-box"><div class="stat-badge orange">{svg_wallet}</div><div class="stat-meta"><span class="stat-meta-label">{invoice_payment_label}</span><span class="stat-meta-val" style="font-size: 1.18rem;">{rp(invoice_payment_amount)}</span></div></div>'
+                    f'<div class="stat-glass-box"><div class="stat-badge teal">{svg_star}</div><div class="stat-meta"><span class="stat-meta-label">HARGA / EKS</span><span class="stat-meta-val" style="font-size: 1.18rem;">{rp(r["unit"])}</span></div></div>'
                     f'</div>',
                     unsafe_allow_html=True,
                 )
 
-                if total_pages_count > 0:
-                    st.caption(f'Harga minimum {rp(r["minimum_unit"])}/eks · sisa batas diskon khusus {r["max_discount_pct"]:.2f}% '
-                               f'dari harga setelah diskon oplah {rp(r["unit_before_special"])}/eks.')
-                    if r['coverage_assumed_full']:
-                        st.warning('Cakupan warna belum tersedia: estimasi toner memakai cakupan 100%. Unggah PDF untuk harga sesuai isi.')
-                    if full_color_complexity_mode:
-                        st.success(f'Seluruh {total_pages_count} halaman dicetak di Xerox C70 · Harga jual {rp(r["unit"])}/eks')
-                        st.caption(f'Area nonputih rata-rata {r["avg_toner_pct"]}% menentukan HPP toner. '
-                                   f'Target margin dasar {r["target_margin_pct"]:g}%; harga akhir termasuk pembulatan dan diskon khusus.')
-                    else:
-                        st.success(f'{color} halaman ke mesin warna · {bw} halaman ke mesin BW · Harga jual {rp(r["unit"])}/eks')
-
-                if total_pages_count > 0:
-                    if cb or bb:
-                        if cb and bb:
-                            cp1, cp2 = st.columns(2)
-                        else:
-                            cp1 = cp2 = st.container()
-                        if cb:
-                            with cp1:
-                                with st.container(key='dl_pdf_color'):
-                                    st.download_button('PDF lengkap — cetak C70' if full_color_complexity_mode else 'PDF Warna', cb,
-                                                       f'{title}_C70_Lengkap.pdf' if full_color_complexity_mode else f'{title}_Warna.pdf',
-                                                       'application/pdf', use_container_width=True)
-                        if bb:
-                            with cp2:
-                                with st.container(key='dl_pdf_bw'):
-                                    st.download_button('PDF untuk mesin BW', bb, f'{title}_BW.pdf', 'application/pdf', use_container_width=True)
-                                    st.caption('Cetak file ini dengan mode BW/grayscale di driver mesin. PDF mempertahankan isi sumber.')
-
-            svg_pie = icon_svg('<path d="M21.21 15.89A10 10 0 1 1 8 2.83"/><path d="M22 12A10 10 0 0 0 12 2v10z"/>', '#ffffff', 24)
-            svg_tag = icon_svg('<line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/>', '#ffffff', 24)
-            svg_wallet = icon_svg('<rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/>', '#ffffff', 24)
-            svg_star = icon_svg('<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>', '#ffffff', 24)
-
-            stat_label_1 = 'AREA TERCETAK' if full_color_complexity_mode else 'RASIO WARNA'
-            stat_val_1 = f'{r["avg_toner_pct"]}%' if full_color_complexity_mode else f'{color_ratio_pct}%'
-
-            # Isi ringkasan setelah membaca kolom pengiriman agar total selalu sinkron.
-            invoice_stats = st.empty()
-            bill = invoice_totals(r, config['dp'])
-            payment_scheme = PAYMENT_SCHEMES[0]
-
-            if total_pages_count > 0:
-                with document_tab, st.container(key='card_documents'):
-                    st.subheader('Estimasi & nota')
-                    doc_form, doc_preview, doc_visual = st.tabs(['Data pemesan & pembayaran', 'Pratinjau & salin', 'Nota HTML & gambar'])
-                    with doc_form:
-                        customer_col, service_col = st.columns(2)
-                        customer = draft_widget(customer_col.text_input, 'customer', 'Nama pemesan', value='', placeholder='Nama pelanggan / instansi')
-                        service = draft_widget(service_col.text_input, 'invoice_service', 'Layanan (opsional)', value='',
-                                               placeholder='Otomatis: Cetak buku sesuai jumlah eksemplar')
-                        payment_scheme = draft_widget(
-                            st.selectbox, 'payment_scheme', 'Skema pembayaran', options=PAYMENT_SCHEMES,
-                            format_func=lambda value: f'DP {config["dp"]}% lalu pelunasan' if value == PAYMENT_SCHEMES[0] else value,
-                        )
-                        with st.expander('Alamat, kurir & estimasi ongkir', expanded=False):
-                            address = draft_widget(st.text_area, 'shipping_address', 'Alamat pengiriman', value='', height=90,
-                                                   placeholder='Nama jalan, nomor rumah, desa/kelurahan, kecamatan, kota/kabupaten')
-                            vendor_choice = draft_widget(st.selectbox, 'shipping_vendor', 'Vendor kurir', options=SHIPPING_VENDORS)
-                            shipping_vendor = vendor_choice
-                            if vendor_choice == 'Lainnya':
-                                shipping_vendor = draft_widget(st.text_input, 'shipping_vendor_other', 'Nama kurir lainnya', value='')
-                            shipping_known = draft_widget(st.checkbox, 'shipping_known', 'Estimasi ongkir & packing sudah diketahui', value=False)
-                            shipping_value = draft_widget(
-                                st.number_input, 'shipping_fee', 'Estimasi ongkir & packing (Rp)',
-                                min_value=0, value=0, step=1000, disabled=not shipping_known,
-                                help='Isi tarif secara manual. Rp0 hanya dipakai jika ongkir gratis atau ambil sendiri.',
-                            )
-                            shipping_fee = shipping_value if shipping_known else None
-                            st.caption('Ongkir belum dihitung otomatis dari alamat. Isi nominal yang sudah diperoleh dari kurir.')
-                            if shipping_known and not address.strip() and vendor_choice != 'Ambil sendiri':
-                                st.info('Alamat pengiriman belum diisi. Lengkapi sebelum mengirim invoice kepada pelanggan.')
-                        with st.expander('Biaya lain-lain'):
-                            if r['adjustment']:
-                                st.caption(f'Penyesuaian berkas {rp(r["adjustment"])} sudah masuk tagihan; jangan dimasukkan ulang.')
-                            extra_fee = draft_widget(st.number_input, 'invoice_extra_fee', 'Biaya tambahan lainnya (Rp)',
-                                                     min_value=0, value=0, step=1000,
-                                                     help='Di luar penyesuaian berkas dan ongkir yang sudah dicatat.')
-                            extra_note = draft_widget(st.text_input, 'invoice_extra_note', 'Keterangan biaya tambahan', value='',
-                                                      placeholder='Contoh: layanan tambahan')
-                        paid = draft_widget(st.number_input, 'paid', 'Pembayaran yang sudah diterima (Rp)', min_value=0, value=0, step=1000,
-                                            help='Isi total pembayaran aktual yang diterima, termasuk DP dan pelunasan. Memilih skema tidak menandai lunas otomatis.')
-                        notes = draft_widget(st.text_area, 'document_notes', 'Catatan untuk pelanggan', value='', height=80)
-                        bill = invoice_totals(r, config['dp'], shipping_fee=shipping_fee, extra_fee=extra_fee, paid=paid)
-                        if payment_scheme == PAYMENT_SCHEMES[0]:
-                            st.caption(f'DP minimal {config["dp"]}%: {rp(bill["minimum_dp"])} dari layanan dan biaya lain-lain, tanpa ongkir. Ongkir dibayar saat pelunasan.')
-                        if not bill['shipping_known']:
-                            st.info('Ongkir belum dihitung. Total dan sisa tagihan sementara belum termasuk ongkir.')
-                        if bill['settled']:
-                            st.success('LUNAS — seluruh nominal tagihan saat ini sudah dibayar.')
-                        elif bill['balance'] == 0:
-                            st.info('Biaya layanan sudah dibayar; menunggu perhitungan ongkir.')
-                        else:
-                            st.caption(f'Sisa tagihan: {rp(bill["balance"])}')
-                        if bill['excess']:
-                            excess_label = 'Kelebihan pembayaran' if bill['shipping_known'] else 'Saldo pembayaran untuk ongkir/konfirmasi'
-                            st.info(f'{excess_label}: {rp(bill["excess"])}.')
-                    with doc_preview:
-                        receipt, invoice = build_documents(
-                            title=title, customer=customer, version=version, size=print_size_label, paper=paper,
-                            mode=mode, binding=binding, qty=qty, color=color, bw=bw, result=r, dp_percent=config['dp'],
-                            paid=paid, notes=notes, preflight_status=preflight_result['status'] if preflight_result else None,
-                            full_color=full_color_complexity_mode, service=service, address=address,
-                            shipping_vendor=shipping_vendor, shipping_fee=shipping_fee,
-                            extra_fee=extra_fee, extra_note=extra_note, payment_scheme=payment_scheme,
-                        )
-                        document_kind = render_text_export(receipt, invoice, safe_filename(title), key=f'documents:{method}')
-                        is_invoice = document_kind == 'invoice'
-                        st.download_button(
-                            'Unduh Nota TXT' if is_invoice else 'Unduh Estimasi TXT',
-                            invoice if is_invoice else receipt,
-                            f'{"Nota" if is_invoice else "Estimasi"}_{safe_filename(title)}.txt',
-                            'text/plain; charset=utf-8', key=f'download-document:{method}', use_container_width=True,
-                        )
-
-                    with doc_visual:
-                        from invoice_export import render_invoice_export
-                        render_invoice_export(invoice, uploaded[0] if uploaded else title,
-                                              customer, key=f'invoice-visual:{method}')
-
-            invoice_total_label = 'TOTAL TAGIHAN' if bill['shipping_known'] else 'TOTAL SEMENTARA'
-            invoice_payment_label = f'DP MIN. ({config["dp"]}%)' if payment_scheme == PAYMENT_SCHEMES[0] else 'KURANG BAYAR'
-            invoice_payment_amount = bill['minimum_dp'] if payment_scheme == PAYMENT_SCHEMES[0] else bill['balance']
-            invoice_stats.markdown(
-                f'<div class="stat-grid-4">'
-                f'<div class="stat-glass-box"><div class="stat-badge purple">{svg_pie}</div><div class="stat-meta"><span class="stat-meta-label">{stat_label_1}</span><span class="stat-meta-val">{stat_val_1}</span></div></div>'
-                f'<div class="stat-glass-box"><div class="stat-badge pink">{svg_tag}</div><div class="stat-meta"><span class="stat-meta-label">{invoice_total_label}</span><span class="stat-meta-val" style="font-size: 1.18rem;">{rp(bill["total"])}</span></div></div>'
-                f'<div class="stat-glass-box"><div class="stat-badge orange">{svg_wallet}</div><div class="stat-meta"><span class="stat-meta-label">{invoice_payment_label}</span><span class="stat-meta-val" style="font-size: 1.18rem;">{rp(invoice_payment_amount)}</span></div></div>'
-                f'<div class="stat-glass-box"><div class="stat-badge teal">{svg_star}</div><div class="stat-meta"><span class="stat-meta-label">HARGA / EKS</span><span class="stat-meta-val" style="font-size: 1.18rem;">{rp(r["unit"])}</span></div></div>'
-                f'</div>',
-                unsafe_allow_html=True,
-            )
-
 
         with price_tab:
+            if entries:
+                mixed_job = entries['mixed']['job']
+                mixed_spec = (f'Campuran: {len(mixed_job["colors"])} hlm C70 + {len(mixed_job["blacks"])} hlm BW'
+                              if not mixed_job['error'] else 'Campuran: pengaturan belum valid')
+                render_route_offers(entries, config, title,
+                                    f'{print_size_label} | {paper} | {mode} | {binding} | {mixed_spec}',
+                                    qty, special_discount_pct)
+                with st.expander('Bandingkan HPP & margin tiga cara cetak', expanded=False):
+                    render_route_costs(entries)
             if total_pages_count > 0:
                 render_content_volume_prices(r, total_pages_count, config['dp'])
-                render_quantity_offers(
-                    config, r, title=title,
-                    specification=(f'{print_size_label} | {paper} | {mode} | {binding} | '
-                                   f'{color} hlm mesin warna + {bw} hlm mesin BW'),
-                    qty=qty, special_discount=special_discount_pct, key=method,
-                )
-
-            if total_pages_count > 0:
+                if entries:
+                    offer_container = st.expander(f'Penawaran cara cetak terpilih · {ROUTE_NAMES[selected_route]}', expanded=False)
+                else:
+                    offer_container = st.container()
+                with offer_container:
+                    render_quantity_offers(
+                        config, r, title=title,
+                        specification=(f'{print_size_label} | {paper} | {mode} | {binding} | '
+                                       f'{ROUTE_NAMES.get(selected_route, "Estimasi manual")} | '
+                                       f'{color} hlm mesin warna + {bw} hlm mesin BW'),
+                        qty=qty, special_discount=special_discount_pct, key=method,
+                    )
                 with st.expander('Lihat rincian HPP, harga jual & laba cetak', expanded=False):
                     with st.container(key='card_hpp'):
                         render_production(config, size, paper, qty, color, bw, r,
@@ -1911,4 +1957,5 @@ with col_main:
 
         if not total_pages_count:
             with document_tab:
-                st.info('Hitung harga cetak terlebih dahulu untuk membuat estimasi atau nota.')
+                st.info('Pilih cara cetak yang valid pada Harga & penawaran untuk membuat estimasi atau nota.' if pdf_analysis else 'Hitung harga cetak terlebih dahulu untuk membuat estimasi atau nota.')
+
