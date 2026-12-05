@@ -153,6 +153,29 @@ def _same_size(a, b):
     return bool(a and b and all(abs(x-y) <= TOLERANCE_MM for x, y in zip(a, b)))
 
 
+def infer_default_size(report, size_options):
+    """Pick a supported size only when an exact match covers a strict majority."""
+    candidates = []
+    total = report['count']
+    for label in size_options:
+        dims = target_dimensions(label)
+        if not dims:
+            continue
+        for orientation, target in (('Potret', dims), ('Lanskap', dims[::-1])):
+            matching = sum(
+                not page['errors'] and _same_size(page_geometry(page, target)[0], target)
+                for page in report['pages']
+            )
+            candidates.append({'size': label, 'orientation': orientation,
+                               'matching': matching, 'total': total})
+    candidates.sort(key=lambda item: item['matching'], reverse=True)
+    if not candidates or candidates[0]['matching'] <= total / 2:
+        return None
+    if len(candidates) > 1 and candidates[0]['matching'] == candidates[1]['matching']:
+        return None
+    return candidates[0]
+
+
 def page_geometry(page, target, bleed=5):
     """Accept finished trim or the shop's three-edge bleed canvas, without resizing."""
     w, h = page['width'], page['height']
@@ -264,3 +287,4 @@ def report_text(result, filename, target_label):
               'Isi gambar pada bleed, font, DPI efektif, profil warna, margin aman dan imposition belum diverifikasi.',
               'PDF asli tidak diubah. Tim produksi tetap memeriksa hasil sebelum cetak.']
     return '\n'.join(lines)
+

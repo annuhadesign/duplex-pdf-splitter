@@ -20,7 +20,7 @@ from engine import (
 )
 from settings import DEFAULT, setup, read, save, calculate, validate, connect
 from quote_card import render_quote_card
-from preflight import compare_pdf, target_dimensions
+from preflight import compare_pdf, target_dimensions, infer_default_size
 from preflight_ui import (
     CSS as PREFLIGHT_CSS, MENU_LABELS, MENU_HELP, info_html,
     inspect_cached, render_report, render_comparison,
@@ -1088,6 +1088,7 @@ def reset_prelim_and_selection(method_name):
 def remember_pdf(upload_key, pdf_key, method_name):
     upload = st.session_state.get(upload_key)
     reset_prelim_and_selection(method_name)
+    st.session_state.pop(f'pdf-size-default:{method_name}', None)
     st.session_state[f'draft:{method_name}:paid'] = 0
     st.session_state[f'widget:draft:{method_name}:paid'] = 0
     if upload is not None:
@@ -1104,6 +1105,7 @@ def remember_pdf(upload_key, pdf_key, method_name):
 
 def remove_pdf(upload_key, pdf_key, method_name):
     st.session_state.pop(pdf_key, None)
+    st.session_state.pop(f'pdf-size-default:{method_name}', None)
     st.session_state.pop(upload_key, None)
     st.session_state[f'draft:{method_name}:paid'] = 0
     st.session_state[f'widget:draft:{method_name}:paid'] = 0
@@ -1550,11 +1552,36 @@ with col_main:
                 size_options = list(config['prices'].keys())
                 unesco_idx = next((i for i, s in enumerate(size_options) if 'Unesco' in s), 0)
 
+                if uploaded:
+                    try:
+                        geometry_report = inspect_cached(uploaded[1])
+                        size_state_key = f'pdf-size-default:{method}'
+                        digest = hashlib.sha256(uploaded[1]).hexdigest()
+                        size_state = st.session_state.get(size_state_key)
+                        if not size_state or size_state['digest'] != digest:
+                            detected_size = infer_default_size(geometry_report, size_options)
+                            if detected_size:
+                                for field in ('size', 'orientation'):
+                                    st.session_state[f'draft:{method}:{field}'] = detected_size[field]
+                                    st.session_state[f'widget:draft:{method}:{field}'] = detected_size[field]
+                            size_state = {'digest': digest, 'detected': detected_size}
+                            st.session_state[size_state_key] = size_state
+                        detected_size = size_state['detected']
+                    except (ValueError, RuntimeError):
+                        detected_size = None
+
                 sa, sb = st.columns(2)
                 size = draft_widget(sa.selectbox, 'size', 'Ukuran buku', options=size_options, index=unesco_idx)
                 paper = draft_widget(sb.selectbox, 'paper', 'Jenis kertas', options=['HVS 70', 'BP 57'])
                 mode = draft_widget(sa.selectbox, 'mode', 'Mode cetak', options=['Duplex (Bolak-balik)', 'Simplex (Satu Sisi)'])
                 binding = draft_widget(sb.selectbox, 'binding', 'Tipe jilid', options=['Soft Cover', 'Hard Cover'])
+
+                if uploaded and detected_size:
+                    label = detected_size['size'].split(' (')[0]
+                    note = ' · ukuran terbanyak' if detected_size['matching'] < detected_size['total'] else ''
+                    st.caption(f'Terdeteksi: {label} · {detected_size["orientation"]}{note}. Ukuran dapat diubah.')
+                elif uploaded:
+                    st.caption('Ukuran file belum cocok dengan satu ukuran tarif yang dominan. Pilih ukuran buku secara manual.')
 
                 with st.container(key='accent_qty'):
                     qty = draft_widget(st.number_input, 'qty', 'Jumlah cetak (eksemplar)', min_value=1, value=1)
@@ -1970,6 +1997,7 @@ with col_main:
         if not total_pages_count:
             with document_tab:
                 st.info('Pilih jenis cetak isi yang valid pada Harga & penawaran untuk membuat estimasi atau nota.' if pdf_analysis else 'Hitung harga cetak terlebih dahulu untuk membuat estimasi atau nota.')
+
 
 
 

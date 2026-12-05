@@ -10,10 +10,10 @@ from pathlib import Path
 import streamlit.components.v1 as components
 
 def _static_directory():
-    # Keep installation to four files; unpack the bundled renderer into a
+    # Unpack the bundled renderer and local controls into a
     # content-addressed temporary directory, never into the Git checkout.
     source = Path(__file__).resolve().parent
-    names = ('index.html', 'reader.mjs', 'vendor.zip')
+    names = ('index.html', 'reader.mjs', 'page_layout.mjs', 'vendor.zip')
     digest = hashlib.sha256()
     for name in names:
         digest.update((source / name).read_bytes())
@@ -29,7 +29,7 @@ def _static_directory():
                     if not destination.is_relative_to(staging.resolve()):
                         raise ValueError('Lokasi aset PDF tidak valid.')
                 archive.extractall(staging)
-            for name in ('index.html', 'reader.mjs'):
+            for name in ('index.html', 'reader.mjs', 'page_layout.mjs'):
                 shutil.copyfile(source / name, staging / name)
             (staging / 'READY').write_text('ok', encoding='utf-8')
             try:
@@ -59,3 +59,4 @@ def render_pdf_reader(data, filename, *, key, color_pages=None, bw_pages=None, d
         key=key,
         default=None,
     )
+
