@@ -81,7 +81,7 @@ QUOTES = [
 ]
 
 
-def render_quote_card(menu):
+def render_quote_card(menu, *, compact=False):
     starting_slide = {
         'Kalkulator Cepat': 0,
         'Deteksi Warna PDF': 1,
@@ -94,8 +94,10 @@ def render_quote_card(menu):
         menu=menu,
         start_index=starting_slide,
         interval_ms=12000,
-        key=f'litnus_quotes:{menu}',
+        compact=compact,
+        key='litnus_quotes:sidebar' if compact else f'litnus_quotes:{menu}',
         default=None,
     )
+
 
 

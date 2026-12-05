@@ -917,6 +917,29 @@ div[data-baseweb="input"]:focus-within, div[data-baseweb="select"] > div:focus-w
         transition: none !important;
     }
 }
+
+/* Quote and session action form a single footer in the fixed desktop sidebar. */
+.st-key-nav_quote { width: 100%; margin-bottom: 0.65rem; }
+.st-key-nav_quote iframe { display: block; width: 100% !important; border: 0; }
+.st-key-nav_session { gap: 0.6rem !important; }
+.st-key-calculation_results { width: 100%; min-width: 0; }
+.st-key-calculation_results .stat-grid-4 {
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+.st-key-card_documents { background: rgba(248, 253, 251, 0.94) !important; }
+@media (max-width: 1200px) {
+    .st-key-calculation_results .stat-grid-4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 900px) {
+    .st-key-card_documents [data-testid="stHorizontalBlock"] { flex-wrap: wrap !important; }
+    .st-key-card_documents [data-testid="stHorizontalBlock"] > [data-testid="stColumn"] {
+        flex: 1 1 100% !important; width: 100% !important;
+    }
+    .st-key-nav_quote { max-width: 420px; margin: 0 auto 0.65rem; }
+}
+@media (max-width: 540px) {
+    .st-key-calculation_results .stat-grid-4 { grid-template-columns: minmax(0, 1fr); }
+}
 </style>''', unsafe_allow_html=True)
 
 
@@ -1065,6 +1088,8 @@ with col_nav:
                     )
 
         with st.container(key='nav_session'):
+            with st.container(key='nav_quote'):
+                render_quote_card(screen, compact=True)
             sess_active = screen == 'Ganti Sesi'
             sess_icon_color = '#ffffff' if sess_active else '#0d7a76'
             sess_svg_path = '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>'
@@ -1167,8 +1192,6 @@ with col_main:
                         else:
                             st.session_state['workspace'] = 'Kalkulator Cepat'
                             st.rerun()
-            with col_sess_right:
-                render_quote_card(screen)
             st.stop()
 
         # ==========================================
@@ -1220,14 +1243,10 @@ with col_main:
                             f'</div>',
                             unsafe_allow_html=True,
                         )
-                    render_quote_card(screen)
                 st.stop()
 
             if not configured:
                 st.info('Hubungkan database PostgreSQL di secrets.toml untuk menyimpan perubahan tarif.')
-                _, quote_column = st.columns([1.15, 1], gap='medium')
-                with quote_column:
-                    render_quote_card(screen)
                 st.stop()
 
             draft = copy.deepcopy(config)
@@ -1316,9 +1335,6 @@ with col_main:
                     for date, actor, rsn, old_d, new_d in records:
                         with st.expander(f'{date} • {actor} • {rsn}'):
                             st.json({'sebelum': old_d, 'sesudah': new_d})
-            _, quote_column = st.columns([1.15, 1], gap='medium')
-            with quote_column:
-                render_quote_card(screen)
             st.stop()
 
         # ==========================================
@@ -1556,7 +1572,7 @@ with col_main:
         if full_color_complexity_mode and method == 'Jumlah halaman saja':
             color, bw = color + bw, 0
 
-        with col_right:
+        with st.container(key='calculation_results'):
             pricing_route = (None if method == 'Jumlah halaman saja' else
                              'c70' if full_color_complexity_mode else
                              'mixed' if print_choice == PRINT_CHOICES[2] else 'bw')
@@ -1675,71 +1691,74 @@ with col_main:
             if total_pages_count > 0:
                 with st.container(key='card_documents'):
                     st.subheader('Estimasi & nota')
-                    customer = draft_widget(st.text_input, 'customer', 'Nama pemesan', value='', placeholder='Nama pelanggan / instansi')
-                    service = draft_widget(st.text_input, 'invoice_service', 'Layanan (opsional)', value='',
-                                           placeholder='Otomatis: Cetak buku sesuai jumlah eksemplar')
-                    payment_scheme = draft_widget(
-                        st.selectbox, 'payment_scheme', 'Skema pembayaran', options=PAYMENT_SCHEMES,
-                        format_func=lambda value: f'DP {config["dp"]}% lalu pelunasan' if value == PAYMENT_SCHEMES[0] else value,
-                    )
-                    with st.expander('Alamat, kurir & estimasi ongkir', expanded=True):
-                        address = draft_widget(st.text_area, 'shipping_address', 'Alamat pengiriman', value='', height=90,
-                                               placeholder='Nama jalan, nomor rumah, desa/kelurahan, kecamatan, kota/kabupaten')
-                        vendor_choice = draft_widget(st.selectbox, 'shipping_vendor', 'Vendor kurir', options=SHIPPING_VENDORS)
-                        shipping_vendor = vendor_choice
-                        if vendor_choice == 'Lainnya':
-                            shipping_vendor = draft_widget(st.text_input, 'shipping_vendor_other', 'Nama kurir lainnya', value='')
-                        shipping_known = draft_widget(st.checkbox, 'shipping_known', 'Estimasi ongkir & packing sudah diketahui', value=False)
-                        shipping_value = draft_widget(
-                            st.number_input, 'shipping_fee', 'Estimasi ongkir & packing (Rp)',
-                            min_value=0, value=0, step=1000, disabled=not shipping_known,
-                            help='Isi tarif secara manual. Rp0 hanya dipakai jika ongkir gratis atau ambil sendiri.',
+                    doc_form, doc_preview = st.columns([1, 1], gap='large')
+                    with doc_form:
+                        customer = draft_widget(st.text_input, 'customer', 'Nama pemesan', value='', placeholder='Nama pelanggan / instansi')
+                        service = draft_widget(st.text_input, 'invoice_service', 'Layanan (opsional)', value='',
+                                               placeholder='Otomatis: Cetak buku sesuai jumlah eksemplar')
+                        payment_scheme = draft_widget(
+                            st.selectbox, 'payment_scheme', 'Skema pembayaran', options=PAYMENT_SCHEMES,
+                            format_func=lambda value: f'DP {config["dp"]}% lalu pelunasan' if value == PAYMENT_SCHEMES[0] else value,
                         )
-                        shipping_fee = shipping_value if shipping_known else None
-                        st.caption('Ongkir belum dihitung otomatis dari alamat. Isi nominal yang sudah diperoleh dari kurir.')
-                        if shipping_known and not address.strip() and vendor_choice != 'Ambil sendiri':
-                            st.info('Alamat pengiriman belum diisi. Lengkapi sebelum mengirim invoice kepada pelanggan.')
-                    with st.expander('Biaya lain-lain'):
-                        if r['adjustment']:
-                            st.caption(f'Penyesuaian berkas {rp(r["adjustment"])} sudah masuk tagihan; jangan dimasukkan ulang.')
-                        extra_fee = draft_widget(st.number_input, 'invoice_extra_fee', 'Biaya tambahan lainnya (Rp)',
-                                                 min_value=0, value=0, step=1000,
-                                                 help='Di luar penyesuaian berkas dan ongkir yang sudah dicatat.')
-                        extra_note = draft_widget(st.text_input, 'invoice_extra_note', 'Keterangan biaya tambahan', value='',
-                                                  placeholder='Contoh: layanan tambahan')
-                    paid = draft_widget(st.number_input, 'paid', 'Pembayaran yang sudah diterima (Rp)', min_value=0, value=0, step=1000,
-                                        help='Isi total pembayaran aktual yang diterima, termasuk DP dan pelunasan. Memilih skema tidak menandai lunas otomatis.')
-                    notes = draft_widget(st.text_area, 'document_notes', 'Catatan untuk pelanggan', value='', height=80)
-                    bill = invoice_totals(r, config['dp'], shipping_fee=shipping_fee, extra_fee=extra_fee, paid=paid)
-                    if payment_scheme == PAYMENT_SCHEMES[0]:
-                        st.caption(f'DP minimal {config["dp"]}%: {rp(bill["minimum_dp"])} dari layanan dan biaya lain-lain, tanpa ongkir. Ongkir dibayar saat pelunasan.')
-                    if not bill['shipping_known']:
-                        st.info('Ongkir belum dihitung. Total dan sisa tagihan sementara belum termasuk ongkir.')
-                    if bill['settled']:
-                        st.success('LUNAS — seluruh nominal tagihan saat ini sudah dibayar.')
-                    elif bill['balance'] == 0:
-                        st.info('Biaya layanan sudah dibayar; menunggu perhitungan ongkir.')
-                    else:
-                        st.caption(f'Sisa tagihan: {rp(bill["balance"])}')
-                    if bill['excess']:
-                        excess_label = 'Kelebihan pembayaran' if bill['shipping_known'] else 'Saldo pembayaran untuk ongkir/konfirmasi'
-                        st.info(f'{excess_label}: {rp(bill["excess"])}.')
-                    receipt, invoice = build_documents(
-                        title=title, customer=customer, version=version, size=print_size_label, paper=paper,
-                        mode=mode, binding=binding, qty=qty, color=color, bw=bw, result=r, dp_percent=config['dp'],
-                        paid=paid, notes=notes, preflight_status=preflight_result['status'] if preflight_result else None,
-                        full_color=full_color_complexity_mode, service=service, address=address,
-                        shipping_vendor=shipping_vendor, shipping_fee=shipping_fee,
-                        extra_fee=extra_fee, extra_note=extra_note, payment_scheme=payment_scheme,
-                    )
-                    document_kind = render_text_export(receipt, invoice, safe_filename(title), key=f'documents:{method}')
-                    is_invoice = document_kind == 'invoice'
-                    st.download_button(
-                        'Unduh Nota TXT' if is_invoice else 'Unduh Estimasi TXT',
-                        invoice if is_invoice else receipt,
-                        f'{"Nota" if is_invoice else "Estimasi"}_{safe_filename(title)}.txt',
-                        'text/plain; charset=utf-8', key=f'download-document:{method}', use_container_width=True,
-                    )
+                        with st.expander('Alamat, kurir & estimasi ongkir', expanded=True):
+                            address = draft_widget(st.text_area, 'shipping_address', 'Alamat pengiriman', value='', height=90,
+                                                   placeholder='Nama jalan, nomor rumah, desa/kelurahan, kecamatan, kota/kabupaten')
+                            vendor_choice = draft_widget(st.selectbox, 'shipping_vendor', 'Vendor kurir', options=SHIPPING_VENDORS)
+                            shipping_vendor = vendor_choice
+                            if vendor_choice == 'Lainnya':
+                                shipping_vendor = draft_widget(st.text_input, 'shipping_vendor_other', 'Nama kurir lainnya', value='')
+                            shipping_known = draft_widget(st.checkbox, 'shipping_known', 'Estimasi ongkir & packing sudah diketahui', value=False)
+                            shipping_value = draft_widget(
+                                st.number_input, 'shipping_fee', 'Estimasi ongkir & packing (Rp)',
+                                min_value=0, value=0, step=1000, disabled=not shipping_known,
+                                help='Isi tarif secara manual. Rp0 hanya dipakai jika ongkir gratis atau ambil sendiri.',
+                            )
+                            shipping_fee = shipping_value if shipping_known else None
+                            st.caption('Ongkir belum dihitung otomatis dari alamat. Isi nominal yang sudah diperoleh dari kurir.')
+                            if shipping_known and not address.strip() and vendor_choice != 'Ambil sendiri':
+                                st.info('Alamat pengiriman belum diisi. Lengkapi sebelum mengirim invoice kepada pelanggan.')
+                        with st.expander('Biaya lain-lain'):
+                            if r['adjustment']:
+                                st.caption(f'Penyesuaian berkas {rp(r["adjustment"])} sudah masuk tagihan; jangan dimasukkan ulang.')
+                            extra_fee = draft_widget(st.number_input, 'invoice_extra_fee', 'Biaya tambahan lainnya (Rp)',
+                                                     min_value=0, value=0, step=1000,
+                                                     help='Di luar penyesuaian berkas dan ongkir yang sudah dicatat.')
+                            extra_note = draft_widget(st.text_input, 'invoice_extra_note', 'Keterangan biaya tambahan', value='',
+                                                      placeholder='Contoh: layanan tambahan')
+                        paid = draft_widget(st.number_input, 'paid', 'Pembayaran yang sudah diterima (Rp)', min_value=0, value=0, step=1000,
+                                            help='Isi total pembayaran aktual yang diterima, termasuk DP dan pelunasan. Memilih skema tidak menandai lunas otomatis.')
+                        notes = draft_widget(st.text_area, 'document_notes', 'Catatan untuk pelanggan', value='', height=80)
+                        bill = invoice_totals(r, config['dp'], shipping_fee=shipping_fee, extra_fee=extra_fee, paid=paid)
+                        if payment_scheme == PAYMENT_SCHEMES[0]:
+                            st.caption(f'DP minimal {config["dp"]}%: {rp(bill["minimum_dp"])} dari layanan dan biaya lain-lain, tanpa ongkir. Ongkir dibayar saat pelunasan.')
+                        if not bill['shipping_known']:
+                            st.info('Ongkir belum dihitung. Total dan sisa tagihan sementara belum termasuk ongkir.')
+                        if bill['settled']:
+                            st.success('LUNAS — seluruh nominal tagihan saat ini sudah dibayar.')
+                        elif bill['balance'] == 0:
+                            st.info('Biaya layanan sudah dibayar; menunggu perhitungan ongkir.')
+                        else:
+                            st.caption(f'Sisa tagihan: {rp(bill["balance"])}')
+                        if bill['excess']:
+                            excess_label = 'Kelebihan pembayaran' if bill['shipping_known'] else 'Saldo pembayaran untuk ongkir/konfirmasi'
+                            st.info(f'{excess_label}: {rp(bill["excess"])}.')
+                    with doc_preview:
+                        receipt, invoice = build_documents(
+                            title=title, customer=customer, version=version, size=print_size_label, paper=paper,
+                            mode=mode, binding=binding, qty=qty, color=color, bw=bw, result=r, dp_percent=config['dp'],
+                            paid=paid, notes=notes, preflight_status=preflight_result['status'] if preflight_result else None,
+                            full_color=full_color_complexity_mode, service=service, address=address,
+                            shipping_vendor=shipping_vendor, shipping_fee=shipping_fee,
+                            extra_fee=extra_fee, extra_note=extra_note, payment_scheme=payment_scheme,
+                        )
+                        document_kind = render_text_export(receipt, invoice, safe_filename(title), key=f'documents:{method}')
+                        is_invoice = document_kind == 'invoice'
+                        st.download_button(
+                            'Unduh Nota TXT' if is_invoice else 'Unduh Estimasi TXT',
+                            invoice if is_invoice else receipt,
+                            f'{"Nota" if is_invoice else "Estimasi"}_{safe_filename(title)}.txt',
+                            'text/plain; charset=utf-8', key=f'download-document:{method}', use_container_width=True,
+                        )
 
             invoice_total_label = 'TOTAL TAGIHAN' if bill['shipping_known'] else 'TOTAL SEMENTARA'
             invoice_payment_label = f'DP MIN. ({config["dp"]}%)' if payment_scheme == PAYMENT_SCHEMES[0] else 'KURANG BAYAR'
@@ -1755,7 +1774,6 @@ with col_main:
             )
 
 
-            render_quote_card(screen)
 
         if total_pages_count > 0:
             render_content_volume_prices(r, total_pages_count, config['dp'])

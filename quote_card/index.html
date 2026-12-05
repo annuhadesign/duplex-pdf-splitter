@@ -35,6 +35,24 @@
       .author { align-self: center; }
       .author strong { padding: 8px 12px; }
     }
+
+    /* Sidebar mode: translation only; compact author/photo footer; no clipping. */
+    body.sidebar-quote { padding: 2px 0 8px; }
+    .card.compact { padding: 15px 13px; border-radius: 17px; }
+    .card.compact .slide {
+      grid-template-areas: "copy" "author";
+      grid-template-columns: minmax(0,1fr); gap: 12px;
+    }
+    .card.compact .slide.has-photo {
+      grid-template-areas: "copy copy" "author photo";
+      grid-template-columns: minmax(0,1fr) 38px; gap: 12px 8px;
+    }
+    .card.compact .topic { font-size: 10px; margin-bottom: 7px; letter-spacing: .01em; }
+    .card.compact blockquote { font-size: 14px; line-height: 1.45; font-weight: 600; }
+    .card.compact .original { display: none; }
+    .card.compact .author { align-self: center; }
+    .card.compact .author strong { padding: 6px 9px; font-size: 10.5px; line-height: 1.35; border-radius: 12px; }
+    .card.compact .portrait { width: 38px; height: 44px; border-radius: 10px; }
   </style>
 </head>
 <body>
@@ -94,9 +112,11 @@
     window.addEventListener('message', event => {
       if (event.source !== window.parent || event.data?.type !== 'streamlit:render') return;
       const args = event.data.args;
-      const nextSignature = JSON.stringify([args.menu, args.quotes]);
+      const nextSignature = JSON.stringify([args.menu, args.quotes, args.compact]);
       if (signature === nextSignature) return;
       signature = nextSignature;
+      card.classList.toggle('compact', args.compact === true);
+      document.body.classList.toggle('sidebar-quote', args.compact === true);
       quotes = args.quotes;
       if (!Array.isArray(quotes) || !quotes.length) return;
       interval = Math.max(8000, Number(args.interval_ms) || 12000);
@@ -153,4 +173,5 @@
   </script>
 </body>
 </html>
+
 
