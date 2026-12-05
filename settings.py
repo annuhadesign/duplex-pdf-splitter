@@ -4,16 +4,18 @@ from psycopg.types.json import Jsonb
 import streamlit as st
 from engine import PRICING_MATRIX
 from production_costs import COST_KEY, validate_costs
+from pricing import PRICING_KEY, DEFAULT_POLICY, validate_pricing, calculate_margin
 
 DEFAULT = {
+    PRICING_KEY: DEFAULT_POLICY.copy(),
     'prices': PRICING_MATRIX,
     'simplex': 1.5,
     'hardcover': 1.5,
     'dp': 50,
-    'tiers': [{'minimum': n, 'discount': min((i + 1) * 4, 32)} for i, n in enumerate([4, 10, 20, 30, 50, 100, 200, 500, 1000])],
+    'tiers': [],
     'finishing_step': 5,
-    'finishing_discount': 2,
-    'finishing_cap': 40,
+    'finishing_discount': 0,
+    'finishing_cap': 0,
 }
 
 def connect():
@@ -52,6 +54,7 @@ def save(data, version, reason):
     read_cached.clear()
 
 def validate(d):
+    validate_pricing(d)
     if COST_KEY in d:
         validate_costs(d[COST_KEY])
     if not 0 <= d['dp'] <= 100:
@@ -91,59 +94,8 @@ def calculate(
     page_toner_pcts=None,
     color_pages_list=None,
 ):
-    p = d['prices'][size]
-    factor = d['simplex'] if mode == 'Simplex (Satu Sisi)' else 1
-    discount = max((t['discount'] for t in sorted(d['tiers'], key=lambda t: t['minimum']) if qty >= t['minimum']), default=0)
-    if override is not None:
-        discount = override
-
-    # cr = Harga 100% Warna Blok (setelah diskon oplah), br = Harga Dasar BW (setelah diskon oplah)
-    cr = int(int(p[paper]['warna'] * factor) * (1 - discount / 100))
-    br = int(int(p[paper]['bw'] * factor) * (1 - discount / 100))
-
-    f = int(p['base_finishing_soft'] * (d['hardcover'] if binding == 'Hard Cover' else 1))
-    fd = min((qty // d['finishing_step']) * d['finishing_discount'], d['finishing_cap'])
-    f -= int(f * fd / 100)
-
-    total_pages = color + bw
-    avg_toner_pct = 0.0
-    toner_savings_per_book = 0
-
-    if full_color_complexity_mode and page_toner_pcts and total_pages > 0:
-        # Mode Full Colour / Kompleksitas Warna:
-        # Tiap halaman dihitung proporsional berdasarkan % toner warna yang dipakai dibanding harga 100% warna blok.
-        # Rumus per halaman: Harga_Halaman = br + (toner_pct / 100.0) * (cr - br)
-        # (Atau cr dikurangi proporsi warna yang tidak terpakai, dengan batas minimum br).
-        toner_margin_100 = max(0, cr - br)
-        content_cost = 0.0
-        toner_sum = 0.0
-
-        for pno in range(1, total_pages + 1):
-            pct = float(page_toner_pcts.get(pno, 0.0))
-            pct = max(0.0, min(100.0, pct))
-            toner_sum += pct
-            page_price = br + (pct / 100.0) * toner_margin_100
-            content_cost += page_price
-
-        content_cost_int = int(round(content_cost))
-        avg_toner_pct = round(toner_sum / total_pages, 2)
-        full_block_content = total_pages * cr
-        toner_savings_per_book = max(0, full_block_content - content_cost_int)
-        unit = content_cost_int + f
-    else:
-        unit = color * cr + bw * br + f
-
-    return dict(
-        unit=unit,
-        total=unit * qty,
-        dp=int(unit * qty * d['dp'] / 100),
-        discount=discount,
-        finishing_discount=fd,
-        finishing=f,
-        color_rate=cr,
-        bw_rate=br,
-        full=((color + bw) * cr + f) * qty,
-        avg_toner_pct=avg_toner_pct,
-        toner_savings_total=toner_savings_per_book * qty,
-        toner_savings_unit=toner_savings_per_book,
+    return calculate_margin(
+        d, size, paper, mode, binding, qty, color, bw, override,
+        full_color_complexity_mode=full_color_complexity_mode,
+        page_toner_pcts=page_toner_pcts, color_pages_list=color_pages_list,
     )

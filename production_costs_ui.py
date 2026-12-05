@@ -9,7 +9,7 @@ from production_costs import (COST_KEY, PAPERS, PAPER_COSTS, PAGE_SIZES, A3_AREA
 def edit_costs(config, version):
     costs = get_costs(config)
     st.subheader('3. Biaya Produksi — Toner, Kertas & Finishing')
-    st.caption('HPP untuk menghitung biaya produksi. Harga jual tetap mengikuti tabel Tarif Jual Isi & Finishing di atas.')
+    st.caption('HPP untuk menghitung biaya produksi. Harga jual dihitung dari HPP ini dan target margin sesuai metode cetak.')
     st.markdown('**A. HPP toner — tidak termasuk kertas**')
     a, b = st.columns(2)
     costs['toner_a3_100'] = a.number_input(
@@ -50,7 +50,7 @@ def edit_costs(config, version):
     for row in edited:
         costs['rates'][row['Ukuran']][row['Kertas']]['paper'] = row['HPP kertas / hlm (Rp)']
     st.caption('Biaya kertas per halaman mengikuti acuan produksi yang sudah disimpan. '
-               'Biaya ini tidak dikalikan cakupan toner dan tidak ditambahkan lagi ke tarif jual per halaman.')
+               'Biaya ini tidak dikalikan cakupan toner. Kertas dan toner dijumlahkan sebelum target margin diterapkan.')
     st.markdown('**C. HPP finishing & operasional**')
     costs['finishing'] = st.number_input(
         'HPP finishing + operasional / eks (Rp)', min_value=0,
@@ -67,7 +67,7 @@ def render_production(config, size, paper, qty, color, bw, result, *, show_title
     st.caption(f'Rincian biaya produksi · {size} · {paper} · {qty:,} eks'.replace(',', '.'))
     if page_coverage is not None:
         st.caption('Toner halaman C70 dihitung dari luas area nonputih, termasuk warna, hitam, dan abu-abu; setiap area dihitung sekali. '
-                   'Halaman mesin BW memakai tarif toner BW tetap. Harga jual tidak dipengaruhi cakupan.')
+                   'Halaman mesin BW memakai tarif toner BW tetap. Harga jual mengikuti HPP dan target margin.')
     else:
         st.caption('Pendapatan memakai subtotal cetak setelah diskon. Toner BW memakai tarif tetap; toner warna tanpa data cakupan diasumsikan 100% luas halaman.')
     try:
@@ -93,6 +93,13 @@ def render_production(config, size, paper, qty, color, bw, result, *, show_title
             rate_label = money(item['rate'])
             label += f" ({item['pages']} hlm × {rate_label})"
         rows.append({'Komponen': label, 'Per eks': money(item['unit']), 'Total pesanan': money(item['total'])})
+    if result.get('pricing_model') == 'hpp_margin':
+        rows.extend([
+            {'Komponen': 'Harga normal sebelum diskon', 'Per eks': money(result['unit_before_special']),
+             'Total pesanan': money(result['unit_before_special'] * qty)},
+            {'Komponen': 'Harga minimum aman', 'Per eks': money(result['minimum_unit']),
+             'Total pesanan': money(result['minimum_unit'] * qty)},
+        ])
     rows.extend([
         {'Komponen': 'HPP produksi', 'Per eks': money(hpp['unit_cost']), 'Total pesanan': money(hpp['total_cost'])},
         {'Komponen': 'Pendapatan cetak', 'Per eks': money(hpp['sales_unit']), 'Total pesanan': money(hpp['sales_total'])},
@@ -108,6 +115,14 @@ def render_production(config, size, paper, qty, color, bw, result, *, show_title
             st.error(f'Harga jual di bawah HPP. Rugi cetak {rp(-hpp["profit_total"])} untuk pesanan ini.')
         elif hpp['profit_total'] == 0:
             st.info('Pendapatan cetak sama dengan HPP (impas).')
+    if result.get('pricing_model') == 'hpp_margin':
+        st.caption(f'Target margin dasar {result["target_margin_pct"]:g}% · minimum setelah diskon '
+                   f'{result["minimum_margin_pct"]:g}% · diskon maksimum aman {result["max_discount_pct"]:.2f}%. '
+                   'Margin aktual dapat lebih tinggi akibat pembulatan atau pengali harga.')
+        if result['content_price_factor'] != 1 or result['finishing_price_factor'] != 1:
+            st.caption(f'Pengali harga isi {result["content_price_factor"]:g}×; '
+                       f'pengali harga finishing {result["finishing_price_factor"]:g}×. '
+                       'HPP tetap memakai biaya yang tercatat; periksa biaya produksi simplex/hardcover sebelum menawarkan harga.')
     if result.get('adjustment', 0):
         st.caption(f'Biaya penyesuaian berkas {rp(result["adjustment"])} tidak masuk laba cetak '
                    'karena biaya pengerjaannya belum ditentukan.')
@@ -137,16 +152,19 @@ def render_simulation(draft, calculate):
         return
     discount = st.number_input('Diskon khusus simulasi (%)', min_value=0.0, max_value=100.0,
                                value=0.0, step=1.0, key='hpp-sim-special-discount')
-    result = calculate(draft, size, paper, mode, binding, qty, color, bw,
-                       full_color_complexity_mode=use_c70, page_toner_pcts=coverage)
-    result = with_special_discount(result, discount, qty, draft['dp'])
+    try:
+        result = calculate(draft, size, paper, mode, binding, qty, color, bw,
+                           full_color_complexity_mode=use_c70, page_toner_pcts=coverage)
+        result = with_special_discount(result, discount, qty, draft['dp'])
+    except ValueError as exc:
+        st.error(f'Simulasi belum dapat ditagihkan: {exc}')
+        return
     st.caption(f'Harga kalkulasi {rp(result["unit_before_rounding"])}/eks → '
                f'pembulatan ke atas ke ribuan {rp(result["unit_before_special"])}/eks · '
                f'harga setelah diskon khusus {rp(result["unit"])}/eks.')
-    st.caption(f'Diskon isi {result["discount"]}% · diskon finishing jual {result["finishing_discount"]}%. '
-               'Harga jual memakai matriks tarif; cakupan area hanya untuk HPP.')
+    st.caption(f'Target margin {result["target_margin_pct"]:g}% · '
+               f'margin minimum {result["minimum_margin_pct"]:g}%. Diskon otomatis tidak dipakai.')
+    if result['coverage_assumed_full']:
+        st.caption('Tanpa data cakupan: toner halaman warna diasumsikan 100%.')
     render_production(draft, size, paper, qty, color + bw if use_c70 else color, 0 if use_c70 else bw,
                       result, show_title=False, page_coverage=coverage)
-
-
-

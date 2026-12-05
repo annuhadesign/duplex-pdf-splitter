@@ -1,4 +1,4 @@
-"""HPP produksi; harga jual tetap memakai matriks tarif di settings.py."""
+"""HPP produksi berdasarkan luas A3 dan cakupan; dipakai sebagai dasar harga berbasis margin."""
 from copy import deepcopy
 from math import isfinite
 from numbers import Real
@@ -45,8 +45,8 @@ DEFAULT_COSTS = {
 def get_costs(config):
     """Migrasi biaya toner flat ke luas A3; kertas/finishing admin tetap dipakai.
 
-    B5 lama menjadi sumber biaya kertas B5 ISO dan JIS. Tarif jual berada
-    di config['prices'] dan tidak disentuh. Konfigurasi asli tidak dimutasi.
+    B5 lama menjadi sumber biaya kertas B5 ISO dan JIS. Arsip tarif tetap
+    di config['prices'] tidak disentuh. Konfigurasi asli tidak dimutasi.
     """
     costs = deepcopy(config.get(COST_KEY, DEFAULT_COSTS))
     costs.pop('c70_margin_pct', None)

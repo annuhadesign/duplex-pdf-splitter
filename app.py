@@ -27,6 +27,7 @@ from preflight_ui import (
 from print_documents import (build_documents, safe_filename, with_adjustment, with_special_discount,
                              invoice_totals, SHIPPING_VENDORS, PAYMENT_SCHEMES)
 from text_export import render_text_export
+from pricing import PRICING_KEY, get_policy, validate_pricing, calculate_margin, ROUTE_LABELS
 from production_costs import COST_KEY
 from production_costs_ui import edit_costs, render_production, render_simulation
 
@@ -94,26 +95,16 @@ def analyze_full_color_toner_pdf(file_bytes, total_p, sensitivity=25, min_pct=0.
 
 
 def calculate_with_toner_complexity(
-    d,
-    size,
-    paper,
-    mode,
-    binding,
-    qty,
-    color,
-    bw,
-    override=None,
-    full_color_complexity_mode=False,
-    page_toner_pcts=None,
+    d, size, paper, mode, binding, qty, color, bw, override=None,
+    full_color_complexity_mode=False, page_toner_pcts=None,
+    color_pages_list=None, print_route=None,
 ):
-    # Cakupan hanya untuk HPP. Semua halaman C70 memakai tarif jual warna.
-    billed_color, billed_bw = (color + bw, 0) if full_color_complexity_mode else (color, bw)
-    base_res = calculate(d, size, paper, mode, binding, qty, billed_color, billed_bw, override)
-    base_res['avg_toner_pct'] = round(sum(page_toner_pcts.values()) / len(page_toner_pcts), 2) if page_toner_pcts else 0.0
-    base_res.setdefault('toner_savings_unit', 0)
-    base_res.setdefault('toner_savings_total', 0)
-    base_res.setdefault('avg_page_rate', base_res.get('color_rate', 0))
-    return base_res
+    return calculate_margin(
+        d, size, paper, mode, binding, qty, color, bw, override,
+        full_color_complexity_mode=full_color_complexity_mode,
+        page_toner_pcts=page_toner_pcts,
+        color_pages_list=color_pages_list, print_route=print_route,
+    )
 
 
 # ==========================================
@@ -1198,7 +1189,7 @@ with col_main:
                             f'</div>'
                             f'<h3 style="margin: 0 0 0.45rem 0; font-weight: 700; color: #152627;">Akses Pengaturan Tarif</h3>'
                             f'<p style="margin: 0; font-size: 0.9rem; color: #4e6d6c;">'
-                            f'Masuk menggunakan akun Google Admin terdaftar untuk memperbarui matriks harga kertas, jilid, dan jenjang diskon.'
+                            f'Masuk menggunakan akun Google Admin terdaftar untuk mengatur HPP, target margin, batas diskon, dan persentase DP.'
                             f'</p>'
                             f'</div>',
                             unsafe_allow_html=True,
@@ -1223,7 +1214,7 @@ with col_main:
                             f'<p style="margin-bottom: 0.6rem;">• <b>Ukuran Default:</b> Unesco (15.5 x 23 cm)</p>'
                             f'<p style="margin-bottom: 0.6rem;">• <b>DP Tagihan:</b> {config["dp"]}% dari total pesanan</p>'
                             f'<p style="margin-bottom: 0.6rem;">• <b>Pengali Cetak:</b> Simplex {config["simplex"]}x | Hardcover {config["hardcover"]}x</p>'
-                            f'<p style="margin-bottom: 0.2rem;">• <b>Diskon Finishing:</b> Bertahap {config["finishing_discount"]}% tiap {config["finishing_step"]} eks (Maks {config["finishing_cap"]}%)</p>'
+                            '<p style="margin-bottom: 0.2rem;">• <b>Harga:</b> HPP + target margin; diskon khusus dibatasi margin minimum.</p>'
                             f'</div>',
                             unsafe_allow_html=True,
                         )
@@ -1238,59 +1229,43 @@ with col_main:
                 st.stop()
 
             draft = copy.deepcopy(config)
-            rows = []
-            for sz, p in config['prices'].items():
-                for paper in ['HVS 70', 'BP 57']:
-                    rows.append(dict(Ukuran=sz, Kertas=paper, Warna=p[paper]['warna'], BW=p[paper]['bw'], Finishing=p['base_finishing_soft']))
-
+            draft[PRICING_KEY] = get_policy(config)
             with st.container(key='card_admin_panel'):
-                st.markdown(
-                    '<div class="card-header-row">'
-                    '<h3 class="card-title">1. Tarif Jual Isi &amp; Finishing</h3>'
-                    '<span class="card-action-link">Database Sync Aktif</span>'
-                    '</div>',
-                    unsafe_allow_html=True,
-                )
-                st.caption('Warna dan BW di bawah merupakan tarif jual isi per halaman buku, bukan biaya toner atau HPP. '
-                           'Tarif jual isi sudah dipakai sebagai satu harga untuk cetak pada kertas yang dipilih; jangan tambahkan HPP kertas lagi. '
-                           'Finishing merupakan tarif jual per eksemplar dan nilainya harus sama pada kedua baris kertas untuk ukuran yang sama.')
-                edited = st.data_editor(
-                    rows,
-                    disabled=['Ukuran', 'Kertas'],
-                    hide_index=True,
-                    use_container_width=True,
-                    height=240,
-                    column_config={
-                        'Warna': st.column_config.NumberColumn('Harga jual warna / hlm (Rp)', min_value=0, step=1),
-                        'BW': st.column_config.NumberColumn('Harga jual BW / hlm (Rp)', min_value=0, step=1),
-                        'Finishing': st.column_config.NumberColumn('Harga jual finishing / eks (Rp)', min_value=0, step=1),
-                    },
-                )
+                st.subheader('1. Target Margin Harga Jual')
+                st.caption('Harga dasar = HPP ÷ (1 − target margin). Harga normal dibulatkan naik ke ribuan per eks. '
+                           'Margin dihitung dari harga jual, bukan persentase tambahan atas HPP.')
                 c1, c2, c3 = st.columns(3)
-                draft['simplex'] = c1.number_input('Pengali simplex', min_value=0.1, value=float(config['simplex']))
-                draft['hardcover'] = c2.number_input('Pengali hardcover', min_value=0.1, value=float(config['hardcover']))
-                draft['dp'] = c3.number_input('DP (%)', 0, 100, int(config['dp']))
+                for column, route in zip((c1, c2, c3), ('bw', 'c70', 'mixed')):
+                    key = f'{route}_margin_pct'
+                    draft[PRICING_KEY][key] = column.number_input(
+                        f'Target margin {ROUTE_LABELS[route]} (%)', min_value=0.0, max_value=99.0,
+                        value=float(draft[PRICING_KEY][key]), step=1.0, key=f'pricing:{version}:{key}')
+                draft['dp'] = st.number_input('DP (%)', 0, 100, int(config['dp']))
+                with st.expander('Penyesuaian harga simplex & hardcover'):
+                    c1, c2 = st.columns(2)
+                    draft['simplex'] = c1.number_input('Pengali harga isi simplex', min_value=1.0,
+                        value=max(1.0, float(config['simplex'])), step=0.1, key=f'pricing:{version}:simplex')
+                    draft['hardcover'] = c2.number_input('Pengali harga finishing hardcover', min_value=1.0,
+                        value=max(1.0, float(config['hardcover'])), step=0.1, key=f'pricing:{version}:hardcover')
+                    st.caption('Pengali harga lama tetap dipakai setelah margin dasar: simplex pada isi, hardcover pada finishing. '
+                               'Keduanya tidak mengubah HPP yang tercatat. Gunakan 1 untuk harga murni dari target margin. '
+                               'Pastikan HPP kertas dan finishing sudah mencakup biaya produksi pilihan tersebut.')
+                with st.expander('Arsip tarif tetap lama — tidak dipakai menghitung harga'):
+                    st.json(config['prices'])
 
             with st.container(key='card_admin_tiers'):
-                st.markdown(
-                    '<div class="card-header-row">'
-                    '<h3 class="card-title">2. Jenjang Diskon Eksemplar &amp; Finishing</h3>'
-                    '<span class="card-action-link">Otomatisasi Diskon</span>'
-                    '</div>',
-                    unsafe_allow_html=True,
-                )
-                draft['tiers'] = st.data_editor(
-                    config['tiers'],
-                    num_rows='dynamic',
-                    key='tiers',
-                    hide_index=True,
-                    use_container_width=True,
-                    height=200,
-                )
-                c1, c2, c3 = st.columns(3)
-                draft['finishing_step'] = c1.number_input('Interval finishing', 1, value=int(config['finishing_step']))
-                draft['finishing_discount'] = c2.number_input('Tambahan diskon (%)', 0, 100, int(config['finishing_discount']))
-                draft['finishing_cap'] = c3.number_input('Batas diskon finishing (%)', 0, 100, int(config['finishing_cap']))
+                st.subheader('2. Batas Aman Diskon')
+                draft[PRICING_KEY]['minimum_margin_pct'] = st.number_input(
+                    'Margin minimum setelah diskon (%)', min_value=0.0, max_value=99.0,
+                    value=float(draft[PRICING_KEY]['minimum_margin_pct']), step=1.0,
+                    key=f'pricing:{version}:minimum_margin_pct')
+                st.caption('Harga minimum = HPP ÷ (1 − margin minimum), dibulatkan naik ke rupiah utuh. '
+                           'Diskon khusus diperiksa setelah pembulatan harga; potongan yang melewati batas ditolak. '
+                           'Ongkir dan jasa penyesuaian tidak masuk diskon atau laba cetak.')
+                st.info('Diskon otomatis oplah dan finishing dinonaktifkan. Gunakan diskon khusus sesuai batas aman pesanan.')
+                draft['tiers'] = []
+                draft['finishing_discount'] = 0
+                draft['finishing_cap'] = 0
 
             with st.container(key='card_admin_hpp'):
                 draft[COST_KEY] = edit_costs(config, version)
@@ -1304,19 +1279,10 @@ with col_main:
                     unsafe_allow_html=True,
                 )
                 try:
-                    finishing = {}
-                    for row in edited:
-                        sz = row['Ukuran']
-                        val = row['Finishing']
-                        if sz in finishing and finishing[sz] != val:
-                            raise ValueError('Finishing untuk ukuran yang sama harus konsisten.')
-                        finishing[sz] = val
-                        draft['prices'][sz]['base_finishing_soft'] = val
-                        draft['prices'][sz][row['Kertas']] = {'warna': row['Warna'], 'bw': row['BW']}
                     validate(draft)
                     sim_size = 'Unesco (15.5 x 23 cm)' if 'Unesco (15.5 x 23 cm)' in config['prices'] else list(config['prices'])[0]
-                    old = calculate(config, sim_size, 'HVS 70', 'Duplex (Bolak-balik)', 'Soft Cover', 10, 0, 100)
-                    new = calculate(draft, sim_size, 'HVS 70', 'Duplex (Bolak-balik)', 'Soft Cover', 10, 0, 100)
+                    old = calculate_with_toner_complexity(config, sim_size, 'HVS 70', 'Duplex (Bolak-balik)', 'Soft Cover', 10, 0, 100)
+                    new = calculate_with_toner_complexity(draft, sim_size, 'HVS 70', 'Duplex (Bolak-balik)', 'Soft Cover', 10, 0, 100)
                     old = with_special_discount(old, 0, 10, config['dp'])
                     new = with_special_discount(new, 0, 10, draft['dp'])
                     st.metric(f'Simulasi 10 Eks ({sim_size.split()[0]} HVS 70, 100 BW)', rp(new['total']), rp(new['total'] - old['total']))
@@ -1324,7 +1290,7 @@ with col_main:
                     reason = st.text_input('Catatan alasan perubahan tarif')
                     if st.button('Simpan & Terapkan Perubahan Tarif', type='primary', disabled=not reason.strip(), use_container_width=True):
                         save(draft, version, reason.strip())
-                        st.success('Tarif jual dan HPP berhasil diperbarui.')
+                        st.success('Margin, batas diskon, dan HPP berhasil diperbarui.')
                         st.rerun()
                 except (ValueError, TypeError, KeyError) as exc:
                     st.error(f'Perubahan belum disimpan: {exc}')
@@ -1403,8 +1369,8 @@ with col_main:
                     force = print_choice == PRINT_CHOICES[0]
                     full_color_complexity_mode = print_choice == PRINT_CHOICES[1]
                     descriptions = {
-                        PRINT_CHOICES[0]: 'Semua halaman masuk mesin BW dan dihitung dengan tarif hitam-putih.',
-                        PRINT_CHOICES[1]: 'Semua halaman masuk Xerox C70 dengan tarif jual warna. Area tercetak dihitung otomatis untuk HPP.',
+                        PRINT_CHOICES[0]: 'Semua halaman masuk mesin BW. Harga dihitung dari HPP dan target margin BW.',
+                        PRINT_CHOICES[1]: 'Semua halaman masuk Xerox C70. Cakupan area tercetak menentukan HPP; harga mengikuti target margin C70.',
                         PRINT_CHOICES[2]: 'Halaman warna masuk Xerox C70; halaman lainnya masuk mesin BW.',
                     }
                     st.caption(descriptions[print_choice])
@@ -1505,8 +1471,8 @@ with col_main:
                         if draft_widget(st.checkbox, 'special_discount_enabled', 'Terapkan diskon khusus'):
                             special_discount_pct = draft_widget(
                                 st.number_input, 'special_discount_pct', 'Diskon khusus harga per eks (%)',
-                                min_value=0, max_value=100, value=0,
-                                help='Harga mengikuti matriks tarif dan diskon oplah/finishing, dibulatkan naik ke ribuan, lalu dipotong diskon khusus. Biaya penyesuaian berkas tidak ikut dipotong.',
+                                min_value=0.0, max_value=100.0, value=0.0, step=0.1,
+                                help='Harga berbasis HPP dan target margin, dibulatkan naik ke ribuan, lalu dipotong diskon khusus. Diskon melewati margin minimum ditolak. Ongkir dan penyesuaian berkas tidak dipotong.',
                             )
                         st.caption('Nilai 0% tidak mengubah harga. Hanya diskon khusus di atas 0% yang dicantumkan pada estimasi dan nota pelanggan.')
 
@@ -1576,6 +1542,9 @@ with col_main:
             color, bw = color + bw, 0
 
         with col_right:
+            pricing_route = (None if method == 'Jumlah halaman saja' else
+                             'c70' if full_color_complexity_mode else
+                             'mixed' if print_choice == PRINT_CHOICES[2] else 'bw')
             total_pages_count = color + bw
             color_ratio_pct = int(round((color / total_pages_count) * 100)) if total_pages_count > 0 else 0
             bw_ratio_pct = 100 - color_ratio_pct if total_pages_count > 0 else 100
@@ -1594,6 +1563,8 @@ with col_main:
                         override=None,
                         full_color_complexity_mode=full_color_complexity_mode,
                         page_toner_pcts=page_toner_pcts,
+                        color_pages_list=colors if page_toner_pcts and not full_color_complexity_mode else None,
+                        print_route=pricing_route,
                     ) if total_pages_count > 0 else {
                         'unit': 0, 'total': 0, 'dp': 0, 'discount': 0, 'finishing_discount': 0,
                         'finishing': 0, 'color_rate': 0, 'bw_rate': 0, 'full': 0,
@@ -1603,7 +1574,12 @@ with col_main:
                     st.error(f'Harga belum dapat dihitung: {exc}')
                     st.stop()
 
-                r = with_special_discount(r, special_discount_pct if total_pages_count else 0, qty, config['dp'])
+                try:
+                    r = with_special_discount(r, special_discount_pct if total_pages_count else 0, qty, config['dp'])
+                except ValueError as exc:
+                    st.error(str(exc))
+                    st.info('Kurangi diskon pada bagian Diskon khusus admin. Nota belum dapat dibuat untuk diskon ini.')
+                    st.stop()
                 r = with_adjustment(r, adjustment_fee if total_pages_count else 0, config['dp'])
                 if uploaded and total_pages_count == 0:
                     st.info('Ukuran berkas sudah diperiksa. Klik Hitung Harga Cetak untuk menghitung pilihan cetak saat ini.')
@@ -1630,19 +1606,22 @@ with col_main:
                     f'<div><div style="font-size: 0.62rem; font-weight: 600; color: #526c6d;">TOTAL HAL</div><div style="font-size: 0.98rem; font-weight: 700; color: #162627;">{total_pages_count}</div></div>'
                     f'<div><div style="font-size: 0.62rem; font-weight: 600; color: #526c6d;">HITAM PUTIH</div><div style="font-size: 0.98rem; font-weight: 700; color: #0d7a76;">{bw}</div></div>'
                     f'<div><div style="font-size: 0.62rem; font-weight: 600; color: #526c6d;">WARNA</div><div style="font-size: 0.98rem; font-weight: 700; color: #e25c86;">{color}</div></div>'
-                    f'<div><div style="font-size: 0.62rem; font-weight: 600; color: #526c6d;">DISKON ISI</div><div style="font-size: 0.98rem; font-weight: 700; color: #0d7a76;">{r["discount"]}%</div></div>'
-                    f'<div><div style="font-size: 0.62rem; font-weight: 600; color: #526c6d;">DISK. FINISH</div><div style="font-size: 0.98rem; font-weight: 700; color: #0d7a76;">{r["finishing_discount"]}%</div></div>'
+                    f'<div><div style="font-size: 0.62rem; font-weight: 600; color: #526c6d;">TARGET MARGIN</div><div style="font-size: 0.98rem; font-weight: 700; color: #0d7a76;">{r.get("target_margin_pct", 0):g}%</div></div>'
+                    f'<div><div style="font-size: 0.62rem; font-weight: 600; color: #526c6d;">DISKON KHUSUS</div><div style="font-size: 0.98rem; font-weight: 700; color: #0d7a76;">{r.get("special_discount_pct", 0):g}%</div></div>'
                     f'</div>'
                     f'</div>',
                     unsafe_allow_html=True,
                 )
 
                 if total_pages_count > 0:
+                    st.caption(f'Harga minimum {rp(r["minimum_unit"])}/eks · batas diskon aman {r["max_discount_pct"]:.2f}% '
+                               f'dari harga normal {rp(r["unit_before_special"])}/eks.')
+                    if r['coverage_assumed_full']:
+                        st.warning('Cakupan warna belum tersedia: estimasi toner memakai cakupan 100%. Unggah PDF untuk harga sesuai isi.')
                     if full_color_complexity_mode:
                         st.success(f'Seluruh {total_pages_count} halaman dicetak di Xerox C70 · Harga jual {rp(r["unit"])}/eks')
-                        st.caption(f'Tarif jual warna {rp(r["color_rate"])}/halaman + finishing {rp(r["finishing"])} per eks, '
-                                   'setelah diskon otomatis dan sebelum pembulatan/diskon khusus. '
-                                   f'Area nonputih rata-rata {r["avg_toner_pct"]}% hanya dipakai menghitung HPP.')
+                        st.caption(f'Area nonputih rata-rata {r["avg_toner_pct"]}% menentukan HPP toner. '
+                                   f'Target margin dasar {r["target_margin_pct"]:g}%; harga akhir termasuk pembulatan dan diskon khusus.')
                     else:
                         st.success(f'{color} halaman ke mesin warna · {bw} halaman ke mesin BW · Harga jual {rp(r["unit"])}/eks')
 
@@ -1770,6 +1749,8 @@ with col_main:
                 price_for_size = (lambda selected_size: with_special_discount(calculate_with_toner_complexity(
                     config, selected_size, paper, mode, binding, qty, color, bw, override=None,
                     full_color_complexity_mode=full_color_complexity_mode, page_toner_pcts=page_toner_pcts,
+                    color_pages_list=colors if page_toner_pcts and not full_color_complexity_mode else None,
+                    print_route=pricing_route,
                 ), special_discount_pct, qty, config['dp'])) if total_pages_count > 0 else None
                 render_comparison(geometry_report, size_options, orientation, size, price_for_size,
                                   adjustment_fee, config['dp'], method)

@@ -11,7 +11,7 @@ MENU_HELP = {
     'Kalkulator Cepat': 'Hitung biaya dari jumlah halaman yang kamu masukkan. Cocok sebelum PDF tersedia; ukuran dan kesiapan berkas belum diperiksa.',
     'Deteksi Warna PDF': 'Periksa ukuran setiap halaman, batas potong dan metadata bleed; lalu jalankan deteksi warna untuk menghitung biaya dari PDF.',
     'Pilah Halaman PDF': 'Pilih halaman warna memakai nomor Romawi atau Arab, sertakan pasangan duplex, lalu unduh PDF warna dan BW secara terpisah.',
-    'Admin Tarif': 'Atur tarif, diskon, finishing dan persentase DP. Perubahan hanya dapat disimpan oleh admin yang terdaftar.',
+    'Admin Tarif': 'Atur HPP, target margin, batas diskon dan persentase DP. Perubahan hanya dapat disimpan oleh admin yang terdaftar.',
     'Ganti Sesi': 'Gunakan nama tamu atau masuk dengan akun Google yang terdaftar.',
 }
 
@@ -123,12 +123,18 @@ def render_comparison(report, sizes, orientation, current_size, calculator, fee,
             if not target:
                 continue
             result = compare_pdf(report, target)
-            prices = with_adjustment(calculator(label), fee, dp) if calculator else None
+            pricing_error = None
+            try:
+                prices = with_adjustment(calculator(label), fee, dp) if calculator else None
+            except ValueError as exc:
+                prices = None
+                pricing_error = str(exc)
             scales = [p['scale'] * 100 for p in result['pages']]
             rows.append({'Ukuran': label, 'Sesuai': f'{result["matching"]}/{result["count"]}',
                          'Skala fit': f'{min(scales):.1f}–{max(scales):.1f}%',
-                         'Cetak/eks': rupiah(prices['unit']) if prices else 'Menunggu analisis warna',
-                         'Total': rupiah(prices['total']) if prices else '—'})
+                         'Cetak/eks': rupiah(prices['unit']) if prices else ('Tidak dapat ditagihkan' if pricing_error else 'Menunggu analisis warna'),
+                         'Total': rupiah(prices['total']) if prices else '—',
+                         'Keterangan': pricing_error or ''})
             options.append(((-result['matching'], fit_score(report, target)), label))
         if not options:
             st.info('Dimensi ukuran pada tabel tarif belum dikenali; gunakan format “Nama (lebar x tinggi cm)”.')
@@ -141,7 +147,8 @@ def render_comparison(report, sizes, orientation, current_size, calculator, fee,
         cards = ''.join(
             f'<div class="comparison-option"><b>{html.escape(row["Ukuran"])}</b>'
             f'<small>{row["Sesuai"]} halaman sesuai · skala {row["Skala fit"]}</small>'
-            f'Cetak/eks: {row["Cetak/eks"]}<br>Total: <b>{row["Total"]}</b></div>'
+            f'Cetak/eks: {row["Cetak/eks"]}<br>Total: <b>{row["Total"]}</b>'
+            f'<small>{html.escape(row["Keterangan"])}</small></div>'
             for row in rows
         )
         st.markdown(f'<div class="comparison-mobile">{cards}</div>', unsafe_allow_html=True)
@@ -153,3 +160,4 @@ def render_comparison(report, sizes, orientation, current_size, calculator, fee,
         st.button('Gunakan ukuran ini', disabled=selected == current_size, key=f'apply-size:{method}',
                   on_click=choose_size, args=(method, selected), use_container_width=True)
         st.caption('Mengubah target dan hitungan biaya. PDF asli tidak diubah atau dipotong otomatis.')
+
