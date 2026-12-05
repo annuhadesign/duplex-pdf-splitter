@@ -1,9 +1,10 @@
 """Tampilan HPP untuk pengguna kalkulator; pengubahan biaya tetap khusus admin."""
 import streamlit as st
+from decimal import Decimal
 from print_documents import with_special_discount
 from engine import format_rupiah as rp
 from production_costs import (COST_KEY, PAPERS, PAPER_COSTS, PAGE_SIZES, A3_AREA, get_costs,
-                              calculate_production)
+                              calculate_production, size_family)
 
 
 def edit_costs(config, version):
@@ -61,6 +62,73 @@ def edit_costs(config, version):
     return costs
 
 
+def detailed_rupiah(value):
+    """Dua desimal untuk tampilan; tidak mengubah nominal perhitungan."""
+    return 'Rp ' + f'{value:,.2f}'.replace(',', '_').replace('.', ',').replace('_', '.')
+
+
+def page_cost_breakdown(config, size, paper, total_pages, hpp, result):
+    """Alokasi biaya/harga dasar untuk UI, tidak mengubah harga atau dokumen.
+
+    Semua angka per halaman memakai pembagi jumlah halaman dalam SATU buku.
+    Finishing tetap dibebankan sekali per buku. Nilai jual komponen isi mengikuti
+    proporsi HPP terhadap harga isi yang sudah dihitung mesin pricing, sehingga
+    pengali simplex dan target margin tetap konsisten dengan hasil pesanan.
+    """
+    if total_pages <= 0 or not hpp.get('complete') or result.get('pricing_model') != 'hpp_margin':
+        return []
+    pages = Decimal(str(total_pages))
+    rate = get_costs(config)['rates'][size_family(size)][paper]
+    paper_cost = Decimal(str(rate['paper'])) * pages
+    finish_cost = sum((Decimal(str(row['unit'])) for row in hpp['rows']
+                       if row['label'] == 'Finishing + operasional'), Decimal(0))
+    book_cost = Decimal(str(hpp['unit_cost']))
+    content_cost = book_cost - finish_cost
+    toner_cost = content_cost - paper_cost
+    content_sale = Decimal(str(result['content_price']))
+    paper_sale = content_sale * paper_cost / content_cost if content_cost else Decimal(0)
+    toner_sale = content_sale - paper_sale
+    finish_sale = Decimal(str(result['finishing']))
+    parts = [
+        ('paper', 'Kertas isi', paper_cost, paper_sale),
+        ('toner', 'Toner isi', toner_cost, toner_sale),
+        ('content', 'Subtotal isi: kertas + toner', content_cost, content_sale),
+        ('finishing', 'Finishing — alokasi per halaman', finish_cost, finish_sale),
+        ('book', 'Isi + finishing sebelum pembulatan/diskon', book_cost, content_sale + finish_sale),
+    ]
+    return [{'key': key, 'label': label, 'hpp_page': cost / pages, 'sale_page': sale / pages,
+             'hpp_book': cost, 'sale_book': sale} for key, label, cost, sale in parts]
+
+
+def render_page_cost_details(config, size, paper, total_pages, hpp, result):
+    parts = page_cost_breakdown(config, size, paper, total_pages, hpp, result)
+    if not parts:
+        return
+    st.markdown('**Rincian HPP & Harga Jual per Halaman**')
+    st.caption(f'Rata-rata dari {total_pages} halaman dalam satu buku. Harga jual dasar '
+               f'memakai target margin {result["target_margin_pct"]:g}% dan pengali harga yang berlaku, '
+               'sebelum pembulatan dan diskon.')
+    st.dataframe([
+        {'Komponen': part['label'], 'HPP / hlm': detailed_rupiah(part['hpp_page']),
+         'Harga jual / hlm': detailed_rupiah(part['sale_page'])}
+        for part in parts
+    ], hide_index=True, use_container_width=True)
+    content = next(part for part in parts if part['key'] == 'content')
+    finish = next(part for part in parts if part['key'] == 'finishing')
+    st.markdown(f'**Harga jual isi rata-rata: {detailed_rupiah(content["sale_page"])}/hlm**, '
+                'sebelum finishing, pembulatan dan diskon.')
+    st.caption(f'Finishing tetap sekali per buku: HPP {detailed_rupiah(finish["hpp_book"])} '
+               f'dan harga jual dasar {detailed_rupiah(finish["sale_book"])}. '
+               'Pembagian finishing per halaman hanya untuk pembanding, bukan biaya tambahan.')
+    st.caption('Kertas dan toner pada kolom harga jual menunjukkan pembagian harga isi, '
+               'bukan tarif yang ditagihkan terpisah. Pada cetak campuran, rata-rata mencakup '
+               'seluruh halaman kedua mesin. Tampilan dibulatkan dua desimal; perhitungan tetap memakai nilai presisi.')
+    final_average = Decimal(str(result['unit'])) / Decimal(str(total_pages))
+    st.info(f'Harga buku akhir {rp(result["unit"])} ÷ {total_pages} halaman = '
+            f'{detailed_rupiah(final_average)}/hlm. Angka ini sudah termasuk finishing, pembulatan '
+            'dan diskon yang diterapkan; belum termasuk ongkir atau biaya tambahan.')
+
+
 def render_sale_details(result, qty):
     """Rincian harga jual untuk UI; tidak diteruskan ke teks nota/penawaran."""
     if result.get('pricing_model') != 'hpp_margin':
@@ -75,17 +143,14 @@ def render_sale_details(result, qty):
         ('Potongan diskon khusus', -result['special_discount_unit']),
         ('Harga cetak akhir (termasuk finishing)', result['unit']),
     ]
-    def money(value):
-        return 'Rp ' + f'{value:,.2f}'.replace(',', '_').replace('.', ',').replace('_', '.')
-    st.dataframe([{'Komponen harga jual': label, 'Per eks': money(value),
-                   'Total pesanan': money(value * qty)} for label, value in components],
+    st.dataframe([{'Komponen harga jual': label, 'Per eks': detailed_rupiah(value),
+                   'Total pesanan': detailed_rupiah(value * qty)} for label, value in components],
                  hide_index=True, use_container_width=True)
     st.caption('Harga finishing di atas sudah termasuk dalam harga per eks. Diskon oplah dan diskon khusus '
                'memotong harga cetak lengkap; rincian finishing tidak dicantumkan terpisah di nota pelanggan.')
 
 
 def render_production(config, size, paper, qty, color, bw, result, *, show_title=True, page_coverage=None, color_pages=None):
-    render_sale_details(result, qty)
     if show_title:
         st.subheader('HPP & Laba Cetak')
     st.caption(f'Rincian biaya produksi · {size} · {paper} · {qty:,} eks'.replace(',', '.'))
@@ -100,6 +165,9 @@ def render_production(config, size, paper, qty, color, bw, result, *, show_title
     except ValueError as exc:
         st.error(f'HPP belum dapat dihitung: {exc}')
         return
+
+    render_page_cost_details(config, size, paper, color + bw, hpp, result)
+    render_sale_details(result, qty)
 
     if page_coverage is not None and hpp['coverage_rate'] is not None:
         rate_text = f"{hpp['coverage_rate']:,.2f}".replace(',', '_').replace('.', ',').replace('_', '.')
