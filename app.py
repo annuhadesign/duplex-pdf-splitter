@@ -1246,18 +1246,25 @@ with col_main:
             with st.container(key='card_admin_panel'):
                 st.markdown(
                     '<div class="card-header-row">'
-                    '<h3 class="card-title">1. Matriks Harga Kertas &amp; Jilid</h3>'
+                    '<h3 class="card-title">1. Tarif Jual Isi &amp; Finishing</h3>'
                     '<span class="card-action-link">Database Sync Aktif</span>'
                     '</div>',
                     unsafe_allow_html=True,
                 )
-                st.caption('Nilai Finishing pada kedua baris kertas untuk ukuran yang sama harus sama.')
+                st.caption('Warna dan BW di bawah merupakan tarif jual isi per halaman buku, bukan biaya toner atau HPP. '
+                           'Tarif jual isi sudah dipakai sebagai satu harga untuk cetak pada kertas yang dipilih; jangan tambahkan HPP kertas lagi. '
+                           'Finishing merupakan tarif jual per eksemplar dan nilainya harus sama pada kedua baris kertas untuk ukuran yang sama.')
                 edited = st.data_editor(
                     rows,
                     disabled=['Ukuran', 'Kertas'],
                     hide_index=True,
                     use_container_width=True,
                     height=240,
+                    column_config={
+                        'Warna': st.column_config.NumberColumn('Harga jual warna / hlm (Rp)', min_value=0, step=1),
+                        'BW': st.column_config.NumberColumn('Harga jual BW / hlm (Rp)', min_value=0, step=1),
+                        'Finishing': st.column_config.NumberColumn('Harga jual finishing / eks (Rp)', min_value=0, step=1),
+                    },
                 )
                 c1, c2, c3 = st.columns(3)
                 draft['simplex'] = c1.number_input('Pengali simplex', min_value=0.1, value=float(config['simplex']))

@@ -2,58 +2,62 @@
 import streamlit as st
 from print_documents import with_special_discount
 from engine import format_rupiah as rp
-from production_costs import (PAPERS, PAPER_COSTS, get_costs,
+from production_costs import (COST_KEY, PAPERS, PAPER_COSTS, PAGE_SIZES, A3_AREA, get_costs,
                               calculate_production)
 
 
 def edit_costs(config, version):
     costs = get_costs(config)
-    st.subheader('3. Matriks HPP Produksi')
-    st.caption('Harga jual mengikuti matriks tarif per halaman dan finishing. Cakupan hanya mengubah HPP toner. '
-               'Laba dan margin dihitung dari harga jual setelah diskon dikurangi HPP; tidak ada input target margin.')
-    st.caption('Biaya internal per halaman. B5 ISO dan B5 JIS memakai tarif B5 yang sama. '
-               'HPP tidak mengikuti diskon atau pengali tarif jual.')
-    rows = []
-    for size in PAPER_COSTS:
-        for paper in PAPERS:
-            rate = costs['rates'][size][paper]
-            rows.append({'Ukuran': size, 'Kertas': paper, 'Kertas / hlm': rate['paper'],
-                         'Toner BW / hlm': rate['bw_toner'], 'Toner warna / hlm': rate['color_toner'],
-                         'C70 / hlm / 100% area': rate['coverage_toner_100']})
+    st.subheader('3. Biaya Produksi — Toner, Kertas & Finishing')
+    st.caption('HPP untuk menghitung biaya produksi. Harga jual tetap mengikuti tabel Tarif Jual Isi & Finishing di atas.')
+    st.markdown('**A. HPP toner — tidak termasuk kertas**')
+    a, b = st.columns(2)
+    costs['toner_a3_100'] = a.number_input(
+        'Toner warna / sisi A3 / cakupan 100% (Rp)', min_value=0.0,
+        value=float(costs['toner_a3_100']), step=1.0, key=f'hpp-a3-toner:{version}',
+        help='Acuan Rp491 untuk satu sisi A3 297 × 420 mm. Ini biaya toner, bukan harga jual dan bukan A3+.',
+    )
+    costs['bw_toner_per_page'] = b.number_input(
+        'Toner BW / halaman semua ukuran (Rp)', min_value=0.0,
+        value=float(costs['bw_toner_per_page']), step=1.0, key=f'hpp-bw-toner:{version}',
+        help='Acuan lama Rp25 per halaman; tidak dikalikan persentase cakupan.',
+    )
+    costs = get_costs({COST_KEY: costs})
+    toner_rows = []
+    for size, (width, height) in PAGE_SIZES.items():
+        rate = costs['rates'][size][PAPERS[0]]
+        toner_rows.append({'Ukuran': size, 'Dimensi (mm)': f'{width} × {height}',
+                           'Luas dibanding A3 (%)': round(width * height / A3_AREA * 100, 4),
+                           'HPP toner BW / hlm (Rp)': rate['bw_toner'],
+                           'HPP toner warna 100% / hlm (Rp)': rate['coverage_toner_100']})
+    st.dataframe(toner_rows, hide_index=True, use_container_width=True,
+                 column_config={
+                     'HPP toner BW / hlm (Rp)': st.column_config.NumberColumn(format='%.2f'),
+                     'HPP toner warna 100% / hlm (Rp)': st.column_config.NumberColumn(format='%.2f'),
+                 })
+    st.caption('Toner warna 100% per halaman = acuan toner A3 × luas ukuran jadi ÷ luas A3. '
+               'Toner aktual = tarif tersebut × cakupan nonputih. Contoh cakupan 4% memakai faktor 0,04. '
+               'Pembagian ini memakai luas, bukan jumlah halaman dalam susunan 2-up/4-up. Acuan ukuran jadi belum menambah luas bleed.')
+    st.markdown('**B. HPP kertas — terpisah dari toner**')
+    paper_rows = [{'Ukuran': size, 'Kertas': paper, 'HPP kertas / hlm (Rp)': costs['rates'][size][paper]['paper']}
+                  for size in PAPER_COSTS for paper in PAPERS]
     edited = st.data_editor(
-        rows, key=f'hpp-rates-v2:{version}', hide_index=True, use_container_width=True,
+        paper_rows, key=f'hpp-paper-v3:{version}', hide_index=True, use_container_width=True,
         disabled=['Ukuran', 'Kertas'], num_rows='fixed',
-        column_config={
-            'C70 / hlm / 100% area': st.column_config.NumberColumn(
-                'C70 / hlm / 100% area', min_value=0.0, step=0.5, format='%.2f', required=True),
-            **{
-            name: st.column_config.NumberColumn(name, min_value=0, step=1, format='%d', required=required)
-            for name, required in [('Kertas / hlm', True), ('Toner BW / hlm', True), ('Toner warna / hlm', False)]
-            },
-        },
+        column_config={'HPP kertas / hlm (Rp)': st.column_config.NumberColumn(
+            min_value=0, step=1, format='%d', required=True)},
     )
     for row in edited:
-        color_toner = row['Toner warna / hlm']
-        # Data editor mengembalikan sel numerik kosong sebagai NaN.
-        if color_toner is None or color_toner != color_toner:
-            color_toner = None
-        costs['rates'][row['Ukuran']][row['Kertas']] = {
-            'paper': row['Kertas / hlm'], 'bw_toner': row['Toner BW / hlm'],
-            'color_toner': color_toner,
-            'coverage_toner_100': float(row['C70 / hlm / 100% area']),
-        }
+        costs['rates'][row['Ukuran']][row['Kertas']]['paper'] = row['HPP kertas / hlm (Rp)']
+    st.caption('Biaya kertas per halaman mengikuti acuan produksi yang sudah disimpan. '
+               'Biaya ini tidak dikalikan cakupan toner dan tidak ditambahkan lagi ke tarif jual per halaman.')
+    st.markdown('**C. HPP finishing & operasional**')
     costs['finishing'] = st.number_input(
         'HPP finishing + operasional / eks (Rp)', min_value=0,
         value=int(costs['finishing']), step=500, key=f'hpp-finishing:{version}',
-        help='Berlaku sama untuk semua ukuran, jenis jilid, mode cetak, dan jumlah eksemplar.',
     )
-    st.caption('Mode cakupan C70: seluruh area nonputih, termasuk hitam/abu-abu, memakai tarif C70 100%. '
-               'Tarif awal Rp245,50 per halaman; tidak ditambah toner BW. Kolom tarif tetap hanya untuk mode tanpa cakupan.')
-    st.caption('HPP isi = halaman BW × (kertas + toner BW) + halaman warna × (kertas + toner warna). '
-               'Finishing ditambahkan satu kali per eksemplar, tanpa diskon jumlah cetak.')
-    if any(costs['rates'][s][p]['color_toner'] is None for s in PAPER_COSTS for p in PAPERS):
-        st.info('Ada tarif toner warna yang kosong. Lengkapi sebelum menghitung pesanan warna. '
-                'Tarif awal toner warna HVS 70 dan BP 57 adalah Rp500/halaman.')
+    st.caption('HPP isi = kertas + toner. Finishing ditambahkan sekali per eksemplar. '
+               'Laba = pendapatan cetak setelah diskon − HPP; margin = laba ÷ pendapatan cetak × 100%.')
     return costs
 
 
@@ -65,7 +69,7 @@ def render_production(config, size, paper, qty, color, bw, result, *, show_title
         st.caption('Toner halaman C70 dihitung dari luas area nonputih, termasuk warna, hitam, dan abu-abu; setiap area dihitung sekali. '
                    'Halaman mesin BW memakai tarif toner BW tetap. Harga jual tidak dipengaruhi cakupan.')
     else:
-        st.caption('Pendapatan memakai subtotal cetak setelah diskon. HPP memakai tarif tetap per halaman cetak akhir.')
+        st.caption('Pendapatan memakai subtotal cetak setelah diskon. Toner BW memakai tarif tetap; toner warna tanpa data cakupan diasumsikan 100% luas halaman.')
     try:
         hpp = calculate_production(config, size, paper, qty, color, bw,
                                    result.get('subtotal', result['total']), page_coverage=page_coverage, color_pages=color_pages)
@@ -77,7 +81,7 @@ def render_production(config, size, paper, qty, color, bw, result, *, show_title
         rate_text = f"{hpp['coverage_rate']:,.2f}".replace(',', '_').replace('.', ',').replace('_', '.')
         st.caption(f"Cakupan {hpp['c70_pages']} halaman C70: {hpp['coverage_sum']:.4f}% = {hpp['coverage_equivalent']:.4f} halaman penuh. "
                    f"Toner/eks = Rp {rate_text} × {hpp['coverage_equivalent']:.4f}; rata-rata {hpp['coverage_avg']:.2f}%. "
-                   'Perhitungan menggunakan nilai presisi, pembulatan hanya pada tampilan.')
+                   'Acuan toner mengikuti luas ukuran jadi terhadap A3; perhitungan memakai nilai presisi.')
 
     def money(value):
         return 'Belum lengkap' if value is None else rp(value)
