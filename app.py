@@ -8,6 +8,7 @@ from urllib.parse import quote
 import fitz
 import streamlit as st
 from engine import (
+    measure_printed_area,
     parse_page_input,
     add_duplex_pairs,
     split_pdf_by_pages,
@@ -76,47 +77,15 @@ def icon_data_uri(path, color='#0d8480', size=30):
 # ==========================================
 # ENGINE INTERNAL: AUTO-DETECT KOMPLEKSITAS TONER FULL COLOUR
 # ==========================================
-@st.cache_data(show_spinner='Menganalisis proporsi cakupan blok warna di seluruh halaman...')
-def analyze_full_color_toner_pdf(file_bytes, total_p):
-    doc = fitz.open(stream=file_bytes, filetype='pdf')
-    page_toner_pcts = {}
-
-    for page_num in range(total_p):
-        page = doc[page_num]
-        pix = page.get_pixmap(dpi=54, colorspace=fitz.csRGB)
-        samples = pix.samples
-        n = pix.n
-        step = n * 4
-        sample_count = 0
-        color_coverage_sum = 0.0
-
-        for i in range(0, len(samples) - n + 1, step):
-            r = samples[i]
-            g = samples[i + 1]
-            b = samples[i + 2]
-            sample_count += 1
-
-            if r >= 242 and g >= 242 and b >= 242:
-                continue
-
-            max_c = max(r, g, b)
-            min_c = min(r, g, b)
-            chroma = max_c - min_c
-
-            if chroma >= 12:
-                ink_intensity = (255 - min_c) / 255.0
-                color_coverage_sum += min(1.0, 0.82 + (ink_intensity * 0.25))
-            else:
-                darkness = (255 - max_c) / 255.0
-                if darkness > 0.65:
-                    color_coverage_sum += darkness * 0.15
-
-        pct = (color_coverage_sum / sample_count * 100.0) if sample_count else 0.0
-        page_toner_pcts[page_num + 1] = round(min(100.0, max(0.0, pct)), 1)
-
-    doc.close()
-    all_pages = list(range(1, total_p + 1))
-    return all_pages, [], file_bytes, None, page_toner_pcts
+@st.cache_data(show_spinner='Mengukur area nonputih seluruh halaman...')
+def analyze_full_color_toner_pdf(file_bytes, total_p, sensitivity=25, min_pct=0.10):
+    colors, coverage = measure_printed_area(file_bytes, sensitivity, min_pct)
+    if len(coverage) != total_p:
+        raise ValueError('Jumlah halaman analisis tidak cocok dengan PDF.')
+    color_set = set(colors)
+    blacks = [p for p in range(1, total_p + 1) if p not in color_set]
+    # Semua halaman tetap dicetak di C70; PDF lengkap menjaga urutan duplex.
+    return colors, blacks, file_bytes, None, coverage
 
 
 def calculate_with_toner_complexity(
@@ -1439,7 +1408,7 @@ with col_main:
                     if method == 'Analisis warna otomatis':
                         st.markdown(
                             '<div style="font-size: 0.84rem; font-weight: 700; color: #0d7a76; margin: 0.55rem 0 0.35rem 0;">'
-                            '🎨 Parameter Deteksi Warna &amp; Kompleksitas Toner</div>',
+                            '🎨 Deteksi Warna &amp; Cakupan Area Tercetak</div>',
                             unsafe_allow_html=True,
                         )
                         force = draft_widget(
@@ -1451,17 +1420,18 @@ with col_main:
                         full_color_complexity_mode = draft_widget(
                             st.checkbox,
                             'full_color_complexity',
-                            'Cetak Full Colour — Hitung Harga Proporsional % Kompleksitas Toner Warna Tiap Halaman',
+                            'Cetak C70 — Hitung cakupan area nonputih tiap halaman',
                             value=False,
                             disabled=force,
                             help=(
-                                'Mode Auto-Detect Full Colour: Semua halaman dicetak berwarna, namun harga tiap halaman '
-                                'otomatis dikurangi secara proporsional mengikuti % cakupan blok warna di halaman tersebut.'
+                                'Seluruh halaman dicetak di C70. Deteksi warna/BW tetap berjalan. '
+                                'Cakupan menghitung warna, hitam, dan abu-abu terhadap luas seluruh halaman PDF. '
+                                'Harga jual tetap memakai matriks tarif dan finishing yang diatur admin.'
                             ),
                         )
 
                         full_color_complexity_mode = bool(full_color_complexity_mode and not force)
-                        sliders_disabled = bool(force or full_color_complexity_mode)
+                        sliders_disabled = bool(force)
 
                         sc1, sc2 = st.columns(2)
                         sensitivity = draft_widget(
@@ -1514,22 +1484,20 @@ with col_main:
                     full_color_complexity_mode = draft_widget(
                         st.checkbox,
                         'manual_fc_complexity',
-                        'Cetak Full Colour — Kurangi harga berdasarkan rata-rata % kompleksitas toner warna',
+                        'Cetak C70 — Gunakan rata-rata cakupan area nonputih',
                         value=False,
                     )
                     if full_color_complexity_mode and (color + bw) > 0:
                         manual_toner_pct = draft_widget(
                             st.slider,
                             'manual_toner_pct',
-                            'Rata-rata kompleksitas / cakupan toner warna per halaman (%)',
-                            min_value=1.0,
+                            'Rata-rata cakupan area nonputih per halaman (%)',
+                            min_value=0.0,
                             max_value=100.0,
                             value=35.0,
                             step=1.0,
                         )
                         total_man = color + bw
-                        color = total_man
-                        bw = 0
                         page_toner_pcts = {
                             pno: float(manual_toner_pct)
                             for pno in range(1, total_man + 1)
@@ -1598,17 +1566,17 @@ with col_main:
                             file_hash = hashlib.sha256(data).hexdigest()
 
                             if full_color_complexity_mode and not force:
-                                fc_sig = ('v2_block_cov', file_hash, total)
+                                fc_sig = ('v3_nonwhite_150dpi', file_hash, total, sensitivity, pct)
                                 saved_fc = st.session_state.get('fc_toner_analysis')
-                                if run_analysis_clicked or not saved_fc or saved_fc[:3] != fc_sig:
+                                if run_analysis_clicked or not saved_fc or saved_fc[:len(fc_sig)] != fc_sig:
                                     st.session_state['fc_toner_analysis'] = (
                                         *fc_sig,
-                                        analyze_full_color_toner_pdf(data, total),
+                                        analyze_full_color_toner_pdf(data, total, sensitivity, pct),
                                     )
                                     saved_fc = st.session_state.get('fc_toner_analysis')
-                                colors, blacks, cb, bb, page_toner_pcts = saved_fc[3]
+                                colors, blacks, cb, bb, page_toner_pcts = saved_fc[len(fc_sig)]
                             else:
-                                current_sig = (file_hash, mode, force, sensitivity, pct)
+                                current_sig = ('nonwhite-v3:' + file_hash, mode, force, sensitivity, pct)
                                 saved = st.session_state.get('analysis')
 
                                 if run_analysis_clicked:
@@ -1647,18 +1615,24 @@ with col_main:
 
                 if colors or blacks:
                     with toner_detail_placeholder.container():
-                        with st.expander('📊 Lihat daftar sebaran nomor halaman & persentase toner warna', expanded=bool(full_color_complexity_mode)):
-                            if page_toner_pcts and colors:
+                        with st.expander('📊 Jenis halaman & cakupan area tercetak', expanded=bool(full_color_complexity_mode)):
+                            if page_toner_pcts:
                                 all_toner_items = ', '.join(
                                     f'<b>Hlm {p}:</b> {page_toner_pcts.get(p, 0.0):.1f}%'
-                                    for p in colors
+                                    for p in sorted(page_toner_pcts)
                                 )
                                 st.markdown(
                                     f'<div style="font-size:0.8rem; font-weight:700; color:#0d7a76;">'
-                                    f'Rincian Cakupan Warna Seluruh Halaman (1 s/d {len(colors)}):</div>'
+                                    f'Cakupan Area Nonputih Seluruh Halaman (1 s/d {len(page_toner_pcts)}):</div>'
                                     f'<div class="toner-scroll-box">{all_toner_items}</div>',
                                     unsafe_allow_html=True,
                                 )
+                            if page_toner_pcts:
+                                st.caption(f'Jumlah cakupan: {sum(page_toner_pcts.values()):.4f}% · '
+                                           f'Setara {sum(page_toner_pcts.values()) / 100:.4f} halaman tercetak penuh. '
+                                           'Warna, hitam, dan abu-abu dihitung sekali; termasuk bleed yang tercetak.')
+                            if full_color_complexity_mode:
+                                st.caption('Daftar berikut menunjukkan jenis isi. Semua halaman tetap dicetak di C70 dan tersedia dalam satu PDF lengkap.')
                             st.write('**Halaman Warna:**', ', '.join(map(str, colors)) or 'Tidak ada')
                             st.write('**Halaman Hitam Putih:**', ', '.join(map(str, blacks)) or 'Tidak ada')
 
@@ -1726,13 +1700,13 @@ with col_main:
                 )
 
                 if full_color_complexity_mode and total_pages_count > 0:
-                    st.caption('Rincian tarif isi dan penghematan toner berikut dihitung sebelum pembulatan harga per eks dan diskon khusus.')
+                    st.caption('Tarif jual isi berikut memakai matriks harga admin dan cakupan nonputih. Ini bukan biaya toner; HPP C70 ditampilkan terpisah di bawah.')
                     st.markdown(
                         f'<div style="background: rgba(13, 122, 118, 0.10); border: 1px solid rgba(13, 122, 118, 0.25); '
                         f'border-radius: 14px; padding: 0.75rem 0.95rem; margin-bottom: 0.85rem; font-size: 0.8rem; color: #0b5855; line-height: 1.55;">'
-                        f'🎨 <b>Auto-Detect Full Colour Aktif:</b> Rata-rata cakupan warna <b>{r["avg_toner_pct"]}%</b>/hlm • '
-                        f'Tarif efektif rata-rata <b>{rp(r["avg_page_rate"])}/hlm</b> (dari tarif blok 100% {rp(r["color_rate"])}/hlm) • '
-                        f'Hemat <b>{rp(r["toner_savings_unit"])}/eks</b> (Total hemat <b>{rp(r["toner_savings_total"])}</b>)'
+                        f'🎨 <b>Mode Cakupan C70:</b> Rata-rata area nonputih <b>{r["avg_toner_pct"]}%</b>/hlm • '
+                        f'Tarif jual efektif <b>{rp(r["avg_page_rate"])}/hlm</b> (dari tarif jual cakupan 100% {rp(r["color_rate"])}/hlm) • '
+                        f'Selisih tarif jual <b>{rp(r["toner_savings_unit"])}/eks</b> (Total hemat <b>{rp(r["toner_savings_total"])}</b>)'
                         f'</div>',
                         unsafe_allow_html=True,
                     )
@@ -1743,7 +1717,9 @@ with col_main:
                         if cb:
                             with cp1:
                                 with st.container(key='dl_pdf_color'):
-                                    st.download_button('PDF Warna', cb, f'{title}_Warna.pdf', 'application/pdf', use_container_width=True)
+                                    st.download_button('PDF lengkap — cetak C70' if full_color_complexity_mode else 'PDF Warna', cb,
+                                                       f'{title}_C70_Lengkap.pdf' if full_color_complexity_mode else f'{title}_Warna.pdf',
+                                                       'application/pdf', use_container_width=True)
                         if bb:
                             with cp2:
                                 with st.container(key='dl_pdf_bw'):
@@ -1754,7 +1730,7 @@ with col_main:
             svg_wallet = icon_svg('<rect x="2" y="5" width="20" height="14" rx="2"/><line x1="2" y1="10" x2="22" y2="10"/>', '#ffffff', 24)
             svg_star = icon_svg('<polygon points="12 2 15.09 8.26 22 9.27 17 14.14 18.18 21.02 12 17.77 5.82 21.02 7 14.14 2 9.27 8.91 8.26 12 2"/>', '#ffffff', 24)
 
-            stat_label_1 = 'CAKUPAN WARNA' if full_color_complexity_mode else 'RASIO WARNA'
+            stat_label_1 = 'AREA TERCETAK' if full_color_complexity_mode else 'RASIO WARNA'
             stat_val_1 = f'{r["avg_toner_pct"]}%' if full_color_complexity_mode else f'{color_ratio_pct}%'
 
             # Isi ringkasan setelah membaca kolom pengiriman agar total selalu sinkron.
@@ -1764,7 +1740,8 @@ with col_main:
 
             if total_pages_count > 0:
                 with st.container(key='card_hpp'):
-                    render_production(config, size, paper, qty, color, bw, r)
+                    render_production(config, size, paper, qty, color, bw, r,
+                                      page_coverage=page_toner_pcts if full_color_complexity_mode else None)
 
             if total_pages_count > 0:
                 with st.container(key='card_documents'):
@@ -1859,6 +1836,7 @@ with col_main:
                 ), special_discount_pct, qty, config['dp'])) if total_pages_count > 0 else None
                 render_comparison(geometry_report, size_options, orientation, size, price_for_size,
                                   adjustment_fee, config['dp'], method)
+
 
 
 

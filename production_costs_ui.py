@@ -16,13 +16,18 @@ def edit_costs(config, version):
         for paper in PAPERS:
             rate = costs['rates'][size][paper]
             rows.append({'Ukuran': size, 'Kertas': paper, 'Kertas / hlm': rate['paper'],
-                         'Toner BW / hlm': rate['bw_toner'], 'Toner warna / hlm': rate['color_toner']})
+                         'Toner BW / hlm': rate['bw_toner'], 'Toner warna / hlm': rate['color_toner'],
+                         'C70 / hlm / 100% area': rate['coverage_toner_100']})
     edited = st.data_editor(
         rows, key=f'hpp-rates-v2:{version}', hide_index=True, use_container_width=True,
         disabled=['Ukuran', 'Kertas'], num_rows='fixed',
         column_config={
+            'C70 / hlm / 100% area': st.column_config.NumberColumn(
+                'C70 / hlm / 100% area', min_value=0.0, step=0.5, format='%.2f', required=True),
+            **{
             name: st.column_config.NumberColumn(name, min_value=0, step=1, format='%d', required=required)
             for name, required in [('Kertas / hlm', True), ('Toner BW / hlm', True), ('Toner warna / hlm', False)]
+            },
         },
     )
     for row in edited:
@@ -33,12 +38,15 @@ def edit_costs(config, version):
         costs['rates'][row['Ukuran']][row['Kertas']] = {
             'paper': row['Kertas / hlm'], 'bw_toner': row['Toner BW / hlm'],
             'color_toner': color_toner,
+            'coverage_toner_100': float(row['C70 / hlm / 100% area']),
         }
     costs['finishing'] = st.number_input(
         'HPP finishing + operasional / eks (Rp)', min_value=0,
         value=int(costs['finishing']), step=500, key=f'hpp-finishing:{version}',
         help='Berlaku sama untuk semua ukuran, jenis jilid, mode cetak, dan jumlah eksemplar.',
     )
+    st.caption('Mode cakupan C70: seluruh area nonputih, termasuk hitam/abu-abu, memakai tarif C70 100%. '
+               'Tarif awal Rp245,50 per halaman; tidak ditambah toner BW. Tarif tetap di bawah hanya untuk mode tanpa cakupan.')
     st.caption('HPP isi = halaman BW × (kertas + toner BW) + halaman warna × (kertas + toner warna). '
                'Finishing ditambahkan satu kali per eksemplar, tanpa diskon jumlah cetak.')
     if any(costs['rates'][s][p]['color_toner'] is None for s in PAPER_COSTS for p in PAPERS):
@@ -47,18 +55,26 @@ def edit_costs(config, version):
     return costs
 
 
-def render_production(config, size, paper, qty, color, bw, result, *, show_title=True):
+def render_production(config, size, paper, qty, color, bw, result, *, show_title=True, page_coverage=None):
     if show_title:
         st.subheader('HPP & Laba Cetak')
     st.caption(f'Rincian biaya produksi · {size} · {paper} · {qty:,} eks'.replace(',', '.'))
-    st.caption('Pendapatan memakai subtotal cetak setelah diskon. HPP dihitung dari halaman cetak akhir; '
-               'toner warna tetap per halaman, termasuk saat tarif jual memakai cakupan warna.')
+    if page_coverage is not None:
+        st.caption('Seluruh halaman dicetak di C70. Toner dihitung dari luas area nonputih, termasuk warna, hitam, dan abu-abu; setiap area dihitung sekali.')
+    else:
+        st.caption('Pendapatan memakai subtotal cetak setelah diskon. HPP memakai tarif tetap per halaman cetak akhir.')
     try:
         hpp = calculate_production(config, size, paper, qty, color, bw,
-                                   result.get('subtotal', result['total']))
+                                   result.get('subtotal', result['total']), page_coverage=page_coverage)
     except ValueError as exc:
         st.error(f'HPP belum dapat dihitung: {exc}')
         return
+
+    if page_coverage is not None and hpp['coverage_rate'] is not None:
+        rate_text = f"{hpp['coverage_rate']:,.2f}".replace(',', '_').replace('.', ',').replace('_', '.')
+        st.caption(f"Jumlah cakupan {hpp['coverage_sum']:.4f}% = {hpp['coverage_equivalent']:.4f} halaman penuh. "
+                   f"Toner/eks = Rp {rate_text} × {hpp['coverage_equivalent']:.4f}; rata-rata {hpp['coverage_avg']:.2f}%. "
+                   'Perhitungan menggunakan nilai presisi, pembulatan hanya pada tampilan.')
 
     def money(value):
         return 'Belum lengkap' if value is None else rp(value)
@@ -111,7 +127,8 @@ def render_simulation(draft, calculate):
     st.caption(f'Harga kalkulasi {rp(result["unit_before_rounding"])}/eks → '
                f'pembulatan ke atas ke ribuan {rp(result["unit"])}/eks.')
     st.caption(f'Diskon isi {result["discount"]}% · diskon finishing jual {result["finishing_discount"]}% · '
-               'Simulasi memakai tarif warna penuh. Cakupan warna mengikuti hasil aktual di menu Analisis PDF.')
+               'Simulasi memakai tarif warna penuh. Cakupan area tercetak mengikuti hasil aktual di menu Analisis PDF.')
     render_production(draft, size, paper, qty, color, bw, result, show_title=False)
+
 
 

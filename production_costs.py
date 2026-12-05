@@ -18,7 +18,7 @@ DEFAULT_COSTS = {
     'rates': {
         size: {
             paper: {'paper': prices[i], 'bw_toner': 25,
-                    'color_toner': 500}
+                    'color_toner': 500, 'coverage_toner_100': 245.50}
             for i, paper in enumerate(PAPERS)
         }
         for size, prices in PAPER_COSTS.items()
@@ -40,6 +40,10 @@ def get_costs(config):
             if isinstance(rate, dict) and rate.get('color_toner') is None:
                 rate['color_toner'] = 500
         costs['schema_version'] = 2
+    # Acuan mode cakupan terpisah dari tarif tetap pada konfigurasi lama.
+    for size_rates in costs.get('rates', {}).values():
+        for rate in size_rates.values():
+            rate.setdefault('coverage_toner_100', 245.50)
     return costs
 
 
@@ -65,15 +69,20 @@ def validate_costs(costs):
                 for key, label in [('paper', 'Kertas'), ('bw_toner', 'Toner BW'),
                                    ('color_toner', 'Toner warna')]:
                     _amount(rate[key], f'{label} {size} {paper}', optional=key == 'color_toner')
+                coverage_rate = rate.get('coverage_toner_100', 245.50)
+                if (isinstance(coverage_rate, bool) or not isinstance(coverage_rate, Real)
+                        or not isfinite(coverage_rate) or coverage_rate < 0):
+                    raise ValueError('Tarif toner cakupan 100% harus angka minimal 0.')
     except (KeyError, TypeError) as exc:
         raise ValueError('Struktur tabel HPP belum lengkap.') from exc
 
 
-def calculate_production(config, size, paper, qty, color, bw, sales_total):
+def calculate_production(config, size, paper, qty, color, bw, sales_total, *, page_coverage=None):
     """sales_total: subtotal cetak SETELAH diskon, tanpa jasa penyesuaian.
 
-    HPP warna memakai tarif tetap per halaman, bukan persentase cakupan.
-    Jumlah halaman mengikuti klasifikasi cetak akhir (termasuk pasangan duplex).
+    Tanpa page_coverage, tarif tetap dan klasifikasi cetak akhir tetap berlaku.
+    Dengan page_coverage, semua halaman memakai C70, termasuk hitam/abu-abu.
+    Toner = tarif 100% × jumlah cakupan tiap halaman / 100; tanpa toner BW tambahan.
     """
     for value, label in [(qty, 'Jumlah cetak'), (color, 'Halaman warna'), (bw, 'Halaman BW')]:
         _amount(value, label)
@@ -87,6 +96,45 @@ def calculate_production(config, size, paper, qty, color, bw, sales_total):
     rate = costs['rates'].get(family, {}).get(paper)
     if rate is None:
         missing.append(f'Tarif HPP {size} / {paper}')
+    if page_coverage is not None:
+        total_pages = color + bw
+        if set(page_coverage) != set(range(1, total_pages + 1)):
+            raise ValueError('Data cakupan harus lengkap untuk setiap halaman cetak.')
+        for value in page_coverage.values():
+            if (isinstance(value, bool) or not isinstance(value, Real)
+                    or not isfinite(value) or not 0 <= value <= 100):
+                raise ValueError('Cakupan tiap halaman harus angka 0–100%.')
+        # Decimal menjaga tarif Rp245,50 tanpa pembulatan per halaman.
+        from decimal import Decimal
+        coverage_sum = sum((Decimal(str(v)) for v in page_coverage.values()), Decimal(0))
+        equivalent = coverage_sum / 100
+        toner_rate = rate.get('coverage_toner_100', 245.50) if rate else None
+        paper_unit = Decimal(str(rate['paper'])) * total_pages if rate else None
+        toner_unit = Decimal(str(toner_rate)) * equivalent if rate else None
+        finish = costs['finishing'] if total_pages else 0
+        unit_decimal = paper_unit + toner_unit + Decimal(str(finish)) if rate else None
+        total_decimal = unit_decimal * qty if rate else None
+        unit_cost = float(unit_decimal) if rate else None
+        total_cost = float(total_decimal) if rate else None
+        profit = sales_total - total_cost if rate else None
+        rows = [
+            {'label': 'Kertas isi', 'pages': total_pages, 'rate': rate['paper'] if rate else None,
+             'unit': float(paper_unit) if rate else None, 'total': float(paper_unit * qty) if rate else None},
+            {'label': 'Toner C70 (seluruh area nonputih)', 'pages': None, 'rate': toner_rate,
+             'unit': float(toner_unit) if rate else None, 'total': float(toner_unit * qty) if rate else None},
+            {'label': 'Finishing + operasional', 'pages': None, 'rate': finish,
+             'unit': finish, 'total': finish * qty},
+        ]
+        return {
+            'complete': not missing, 'missing': missing, 'rows': rows,
+            'unit_cost': unit_cost, 'total_cost': total_cost,
+            'sales_total': sales_total, 'sales_unit': sales_total / qty,
+            'profit_total': profit, 'profit_unit': profit / qty if rate else None,
+            'margin_pct': profit / sales_total * 100 if rate and sales_total else None,
+            'coverage_sum': float(coverage_sum), 'coverage_equivalent': float(equivalent),
+            'coverage_avg': float(coverage_sum / total_pages) if total_pages else 0,
+            'coverage_rate': toner_rate,
+        }
     bw_rate = rate['paper'] + rate['bw_toner'] if rate else None
     color_rate = (rate['paper'] + rate['color_toner']
                   if rate and rate['color_toner'] is not None else None)
@@ -114,4 +162,5 @@ def calculate_production(config, size, paper, qty, color, bw, sales_total):
         'profit_total': profit, 'profit_unit': profit / qty if complete else None,
         'margin_pct': profit / sales_total * 100 if complete and sales_total else None,
     }
+
 
