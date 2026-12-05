@@ -176,7 +176,7 @@ def build_documents(*, title, customer, version, size, paper, mode, binding,
         f'Judul: {title}', '',
         f'Spesifikasi: {size} | {paper} | {mode} | {binding}',
         *([f'Cara cetak: {print_method}'] if print_method else []),
-        f'Isi: {color} halaman warna + {bw} halaman BW',
+        f'Isi: {color} halaman warna + {bw} halaman hitam putih',
         f'Harga cetak/eks: {rupiah(r["unit"])}',
         f'Jumlah cetak: {qty} eksemplar',
         f'Subtotal cetak ({qty} × {rupiah(r["unit"])}): {rupiah(r["subtotal"])}', '',
@@ -266,5 +266,6 @@ def build_documents(*, title, customer, version, size, paper, mode, binding,
             message += ['Pesanan masuk ke proses produksi setelah berkas siap cetak disetujui dan bukti transfer diterima.']
     invoice = '\n'.join([heading, '', *shared, *payments, '', *message, '', 'Terima kasih 🙏😊', '', *context])
     return estimate, invoice
+
 
 

@@ -19,7 +19,7 @@ DEFAULT_POLICY = {
     'volume_discounts_enabled': True,
     'volume_tiers': DEFAULT_VOLUME_TIERS,
 }
-ROUTE_LABELS = {'bw': 'Semua BW', 'c70': 'Semua C70', 'mixed': 'Campuran mesin'}
+ROUTE_LABELS = {'bw': 'Full hitam putih', 'c70': 'Full warna', 'mixed': 'Sebagian warna'}
 
 
 def number(value, label):
@@ -105,7 +105,7 @@ def calculate_margin(config, size, paper, mode, binding, qty, color, bw,
     coverage = page_toner_pcts or None
     if coverage is not None and route != 'c70' and color_pages_list is None:
         if color:
-            raise ValueError('Daftar halaman C70 diperlukan untuk menghitung HPP campuran.')
+            raise ValueError('Daftar halaman warna diperlukan untuk menghitung HPP sebagian warna.')
         color_pages_list = []
     hpp = calculate_production(config, size, paper, qty, color, bw, 0,
                                page_coverage=coverage, color_pages=color_pages_list)
@@ -146,3 +146,4 @@ def calculate_margin(config, size, paper, mode, binding, qty, color, bw,
         'content_price_factor': float(content_factor), 'finishing_price_factor': float(finish_factor),
         'coverage_assumed_full': bool(color and coverage is None),
     }
+

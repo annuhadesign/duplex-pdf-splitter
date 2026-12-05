@@ -275,3 +275,4 @@ def process_and_split_pdf(file_bytes, force_bw, sens, min_pct, mode, total_p):
     colors, blacks, cb, bb = split_pdf_by_pages(file_bytes, tuple(colors), total_p)
     return colors, blacks, cb, bb, pure_color_pages, page_toner_pcts
 
+

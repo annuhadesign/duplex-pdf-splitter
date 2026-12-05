@@ -5,12 +5,12 @@ import io
 from decimal import Decimal
 
 from engine import classify_pdf_pages, add_duplex_pairs, parse_page_input, SPLIT_CHOICES
-from pricing import calculate_margin
+from pricing import calculate_margin, ROUTE_LABELS
 from print_documents import with_special_discount, rupiah, safe_filename
 
 ROUTES = ('bw', 'c70', 'mixed')
-LABELS = {'bw': 'Semua BW', 'c70': 'Semua C70', 'mixed': 'Campuran BW + C70'}
-PICK_LABELS = {'bw': 'Pilih semua BW', 'c70': 'Pilih semua C70', 'mixed': 'Pilih campuran'}
+LABELS = ROUTE_LABELS
+PICK_LABELS = {'bw': 'Pilih full hitam putih', 'c70': 'Pilih full warna', 'mixed': 'Pilih sebagian warna'}
 
 
 def effective_route(route, job):
@@ -50,7 +50,7 @@ def route_assignments(analysis, mode, split_method=SPLIT_CHOICES[0], *,
                 raise ValueError(' • '.join(errors))
             use_pairs = pair and mode.startswith('Duplex')
         else:
-            raise ValueError('Cara menentukan halaman campuran belum dikenali.')
+            raise ValueError('Cara menentukan sebagian halaman warna belum dikenali.')
         assigned = add_duplex_pairs(selected, total) if use_pairs else selected
         selected_set = set(assigned)
         jobs['mixed'] = dict(common, colors=assigned,
@@ -105,7 +105,7 @@ def render_choices(entries, qty, selected, on_select):
             badge = 'Digunakan untuk pesanan' if active and not entry['error'] else 'Pilihan belum valid' if active else 'Pilihan cetak'
             st.markdown(f'<div class="route-badge {"active" if active else ""}">{badge}</div>'
                         f'<h3 class="route-title">{LABELS[route]}</h3>', unsafe_allow_html=True)
-            st.caption(f'{len(job["colors"])} hlm C70 · {len(job["blacks"])} hlm BW' if not job['error'] else 'Periksa halaman campuran')
+            st.caption(f'{len(job["colors"])} hlm warna · {len(job["blacks"])} hlm hitam putih' if not job['error'] else 'Periksa pilihan halaman warna')
             if quote:
                 st.markdown(f'<div class="route-price">{rupiah(quote["unit"])}<small>/eks</small></div>', unsafe_allow_html=True)
                 st.markdown(f'**Subtotal: {rupiah(quote["total"])}**')
@@ -120,7 +120,7 @@ def render_choices(entries, qty, selected, on_select):
                'Harga isi/hlm memakai alokasi diskon aktual tanpa finishing dan pembulatan harga buku.')
     mixed = entries['mixed']['job']
     if not mixed['error'] and effective_route('mixed', mixed) != 'mixed':
-        st.caption(f'Hasil pemilahan campuran: {LABELS[effective_route("mixed", mixed)]}. '
+        st.caption(f'Hasil pemilahan sebagian warna: {LABELS[effective_route("mixed", mixed)]}. '
                    'Seluruh halaman memakai satu mesin, sehingga harga dan margin mengikuti opsi mesin tersebut.')
     for route in ROUTES:
         if entries[route]['error']:
@@ -149,7 +149,7 @@ def build_route_offers(entries, dp_percent, special_discount=0):
 
 def comparison_offer_text(rows, title, specification):
     lines = ['*PERBANDINGAN CARA CETAK — LITNUS PRINTLAB*', f'Judul: {title}', specification, '',
-             'Jumlah | BW/eks | C70/eks | Campuran/eks']
+             'Jumlah | ' + ' | '.join(f'{LABELS[route]}/eks' for route in ROUTES)]
     for row in rows:
         values = [rupiah(row['quotes'][route]['unit']) if row['quotes'][route] else 'Belum tersedia' for route in ROUTES]
         lines.append(f'{row["quantity"]} eks | ' + ' | '.join(values))
@@ -175,8 +175,9 @@ def comparison_offer_html(rows, title, specification, *, scroll=False):
         '.route-offer.all th{position:sticky;top:0}@media print{.route-offer .table-scroll{max-height:none!important;overflow:visible}thead{display:table-header-group}}'
         f'</style><div class="route-offer {"all" if scroll else ""}"><h3>LITNUS PRINTLAB · PERBANDINGAN CARA CETAK</h3>'
         f'<p><b>{html.escape(title)}</b><br>{html.escape(specification)}</p>'
-        '<div class="table-scroll"><table><thead><tr><th>Jumlah (eks)</th><th>Semua BW / eks</th>'
-        '<th>Semua C70 / eks</th><th>Campuran / eks</th></tr></thead><tbody>'
+        '<div class="table-scroll"><table><thead><tr><th>Jumlah (eks)</th>'
+        + ''.join(f'<th>{html.escape(LABELS[route])} / eks</th>' for route in ROUTES)
+        + '</tr></thead><tbody>'
         + ''.join(body) + '</tbody></table></div>'
         '<p>Harga per eks termasuk isi dan finishing sesuai spesifikasi.<br>'
         'Belum termasuk ongkir, penyesuaian berkas, biaya tambahan, dan pajak jika berlaku.</p></div>'
@@ -212,7 +213,7 @@ def render_route_offers(entries, config, title, specification, qty, special_disc
     spec = specification + (f' · Diskon khusus {discount:g}%' if discount else '')
     st.markdown(comparison_offer_html(selected, title, spec, scroll=all_rows), unsafe_allow_html=True)
     if any(row['errors'] for row in rows):
-        st.caption('Belum tersedia: periksa halaman campuran atau kurangi diskon yang melewati batas margin aman.')
+        st.caption('Belum tersedia: periksa pilihan halaman warna atau kurangi diskon yang melewati batas margin aman.')
     text = comparison_offer_text(selected, title, spec)
     with st.expander('Salin teks perbandingan'):
         st.code(text, language=None)
@@ -242,3 +243,4 @@ def render_route_costs(entries):
                          'Margin setelah diskon': f'{quote["actual_margin_pct"]:.2f}%' if quote['actual_margin_pct'] is not None else '—'})
     st.dataframe(rows, hide_index=True, use_container_width=True)
     st.caption('HPP dan margin hanya untuk rincian internal. Harga cetak/eks pada penawaran sudah termasuk finishing.')
+
