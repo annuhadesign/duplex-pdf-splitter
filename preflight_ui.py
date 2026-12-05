@@ -76,7 +76,8 @@ def render_report(result, data, filename, size, key):
         st.caption('BleedBox yang tersedia hanya menunjukkan area yang dinyatakan. Isi gambar sampai tepi, font, DPI efektif, profil warna, margin aman dan imposition belum diverifikasi.')
         if result['required_bleed'] == 0:
             st.caption('Bleed tidak diwajibkan pada pesanan ini. Aktifkan “Cetak isi sampai tepi” bila desain menyentuh batas potong.')
-        with st.expander('Rincian halaman & pratinjau'):
+        with st.container():
+            st.markdown('**Rincian per halaman**')
             flagged_only = st.checkbox('Hanya halaman dengan catatan', value=True, key=f'flagged:{key}')
             pages = [p for p in result['pages'] if p['issues']] if flagged_only else result['pages']
             st.dataframe([{'Hlm': p['number'], 'Ukuran': p['name'], 'Lebar mm': p['width'], 'Tinggi mm': p['height'],
@@ -98,11 +99,7 @@ def render_report(result, data, filename, size, key):
                 st.write('Batas bleed sumber: ' + ' · '.join(f'{side} {value:g} mm' for side, value in selected['bleed'].items()))
                 if selected['bleed_fit']:
                     st.caption(f'Perkiraan bleed minimum setelah fit terpusat: {min(selected["bleed_fit"].values()):.2f} mm. Ini simulasi batas, bukan pemeriksaan isi gambar.')
-            if st.checkbox('Tampilkan gambar halaman', key=f'show-preview:{key}'):
-                try:
-                    st.image(page_preview(data, number), caption=f'Halaman PDF {number} · tampilan CropBox asli', use_container_width=True)
-                except (RuntimeError, ValueError) as exc:
-                    st.warning(f'Pratinjau belum dapat dirender: {exc}')
+            st.caption('Pratinjau seluruh halaman tersedia pada penampil PDF di atas. Nomor di sini hanya memilih rincian ukuran.')
         st.download_button('Unduh laporan pemeriksaan', report_text(result, filename, size),
                            'Pemeriksaan_PDF.txt', 'text/plain; charset=utf-8', key=f'report:{key}', use_container_width=True)
 

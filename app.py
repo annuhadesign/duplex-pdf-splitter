@@ -919,6 +919,8 @@ div[data-baseweb="input"]:focus-within, div[data-baseweb="select"] > div:focus-w
 }
 
 /* Quote and session action form a single footer in the fixed desktop sidebar. */
+.st-key-canvas_main [role=tab][aria-selected=true] { color: #0d7a76 !important; }
+.st-key-canvas_main [data-baseweb=tab-highlight] { background-color: #0d7a76 !important; }
 .st-key-nav_quote { width: 100%; margin-bottom: 0.65rem; }
 .st-key-nav_quote iframe { display: block; width: 100% !important; border: 0; }
 .st-key-nav_session { gap: 0.6rem !important; }
@@ -941,7 +943,6 @@ div[data-baseweb="input"]:focus-within, div[data-baseweb="select"] > div:focus-w
     .st-key-calculation_results .stat-grid-4 { grid-template-columns: minmax(0, 1fr); }
 }
 </style>''', unsafe_allow_html=True)
-
 
 
 # ==========================================
@@ -1455,9 +1456,8 @@ with col_main:
                             for pno in range(1, total_man + 1)
                         }
 
-                toner_detail_placeholder = st.empty()
 
-        with (col_left if method == 'Jumlah halaman saja' else col_right):
+        with col_right:
             with st.container(key='card_spek'):
                 st.markdown(
                     '<div class="card-header-row">'
@@ -1540,39 +1540,14 @@ with col_main:
                         st.error(str(e))
                         st.stop()
 
-                if colors or blacks:
-                    with toner_detail_placeholder.container():
-                        with st.expander('📊 Jenis halaman & cakupan area tercetak', expanded=bool(full_color_complexity_mode)):
-                            if page_toner_pcts:
-                                all_toner_items = ', '.join(
-                                    f'<b>Hlm {p}:</b> {page_toner_pcts.get(p, 0.0):.1f}%'
-                                    for p in sorted(page_toner_pcts)
-                                )
-                                st.markdown(
-                                    f'<div style="font-size:0.8rem; font-weight:700; color:#0d7a76;">'
-                                    f'Cakupan Area Nonputih Seluruh Halaman (1 s/d {len(page_toner_pcts)}):</div>'
-                                    f'<div class="toner-scroll-box">{all_toner_items}</div>',
-                                    unsafe_allow_html=True,
-                                )
-                            if page_toner_pcts:
-                                st.caption(f'Jumlah cakupan: {sum(page_toner_pcts.values()):.4f}% · '
-                                           f'Setara {sum(page_toner_pcts.values()) / 100:.4f} halaman tercetak penuh. '
-                                           'Warna, hitam, dan abu-abu dihitung sekali; termasuk bleed yang tercetak.')
-                            if full_color_complexity_mode:
-                                st.caption('Semua halaman dicetak dan ditagihkan sebagai warna di C70. '
-                                           + (f'Deteksi isi: {len(job["detected_colors"])} halaman berwarna dan {total - len(job["detected_colors"])} halaman tanpa warna.' if job else ''))
-                            st.write('**Halaman ke mesin warna:**', ', '.join(map(str, colors)) or 'Tidak ada')
-                            st.write('**Halaman ke mesin BW:**', ', '.join(map(str, blacks)) or 'Tidak ada')
-
-        with col_left:
-            if preflight_result:
-                render_report(preflight_result, data, uploaded[0], print_size_label,
-                              f'{method}:{hashlib.sha256(data).hexdigest()[:12]}')
+        price_tab, inspect_tab, document_tab = st.tabs([
+            'Harga & penawaran', 'PDF & pemeriksaan', 'Estimasi & nota',
+        ])
 
         if full_color_complexity_mode and method == 'Jumlah halaman saja':
             color, bw = color + bw, 0
 
-        with st.container(key='calculation_results'):
+        with price_tab, st.container(key='calculation_results'):
             pricing_route = (None if method == 'Jumlah halaman saja' else
                              'c70' if full_color_complexity_mode else
                              'mixed' if print_choice == PRINT_CHOICES[2] else 'bw')
@@ -1662,7 +1637,10 @@ with col_main:
 
                 if total_pages_count > 0:
                     if cb or bb:
-                        cp1, cp2 = st.columns(2)
+                        if cb and bb:
+                            cp1, cp2 = st.columns(2)
+                        else:
+                            cp1 = cp2 = st.container()
                         if cb:
                             with cp1:
                                 with st.container(key='dl_pdf_color'):
@@ -1689,18 +1667,19 @@ with col_main:
             payment_scheme = PAYMENT_SCHEMES[0]
 
             if total_pages_count > 0:
-                with st.container(key='card_documents'):
+                with document_tab, st.container(key='card_documents'):
                     st.subheader('Estimasi & nota')
-                    doc_form, doc_preview = st.columns([1, 1], gap='large')
+                    doc_form, doc_preview = st.tabs(['Data pemesan & pembayaran', 'Pratinjau & salin'])
                     with doc_form:
-                        customer = draft_widget(st.text_input, 'customer', 'Nama pemesan', value='', placeholder='Nama pelanggan / instansi')
-                        service = draft_widget(st.text_input, 'invoice_service', 'Layanan (opsional)', value='',
+                        customer_col, service_col = st.columns(2)
+                        customer = draft_widget(customer_col.text_input, 'customer', 'Nama pemesan', value='', placeholder='Nama pelanggan / instansi')
+                        service = draft_widget(service_col.text_input, 'invoice_service', 'Layanan (opsional)', value='',
                                                placeholder='Otomatis: Cetak buku sesuai jumlah eksemplar')
                         payment_scheme = draft_widget(
                             st.selectbox, 'payment_scheme', 'Skema pembayaran', options=PAYMENT_SCHEMES,
                             format_func=lambda value: f'DP {config["dp"]}% lalu pelunasan' if value == PAYMENT_SCHEMES[0] else value,
                         )
-                        with st.expander('Alamat, kurir & estimasi ongkir', expanded=True):
+                        with st.expander('Alamat, kurir & estimasi ongkir', expanded=False):
                             address = draft_widget(st.text_area, 'shipping_address', 'Alamat pengiriman', value='', height=90,
                                                    placeholder='Nama jalan, nomor rumah, desa/kelurahan, kecamatan, kota/kabupaten')
                             vendor_choice = draft_widget(st.selectbox, 'shipping_vendor', 'Vendor kurir', options=SHIPPING_VENDORS)
@@ -1774,37 +1753,69 @@ with col_main:
             )
 
 
+        with price_tab:
+            if total_pages_count > 0:
+                render_content_volume_prices(r, total_pages_count, config['dp'])
+                render_quantity_offers(
+                    config, r, title=title,
+                    specification=(f'{print_size_label} | {paper} | {mode} | {binding} | '
+                                   f'{color} hlm mesin warna + {bw} hlm mesin BW'),
+                    qty=qty, special_discount=special_discount_pct, key=method,
+                )
 
-        if total_pages_count > 0:
-            render_content_volume_prices(r, total_pages_count, config['dp'])
-            render_quantity_offers(
-                config, r, title=title,
-                specification=(f'{print_size_label} | {paper} | {mode} | {binding} | '
-                               f'{color} hlm mesin warna + {bw} hlm mesin BW'),
-                qty=qty, special_discount=special_discount_pct, key=method,
-            )
+            if total_pages_count > 0:
+                with st.expander('Lihat rincian HPP, harga jual & laba cetak', expanded=False):
+                    with st.container(key='card_hpp'):
+                        render_production(config, size, paper, qty, color, bw, r,
+                                          page_coverage=page_toner_pcts if page_toner_pcts else None,
+                                          color_pages=None if full_color_complexity_mode else colors)
 
-        if total_pages_count > 0:
-            with st.expander('Lihat rincian HPP, harga jual & laba cetak', expanded=False):
-                with st.container(key='card_hpp'):
-                    render_production(config, size, paper, qty, color, bw, r,
-                                      page_coverage=page_toner_pcts if page_toner_pcts else None,
-                                      color_pages=None if full_color_complexity_mode else colors)
-
-        if geometry_report:
-            with col_left:
+        with inspect_tab:
+            if geometry_report:
+                from pdf_reader import render_pdf_reader
+                st.subheader('Pratinjau PDF')
+                st.caption('Semua halaman PDF asli. Gunakan panah, nomor halaman, zoom, putar, atau pencarian teks.')
+                render_pdf_reader(data, uploaded[0], key=f'pdf-reader:{method}')
+                with st.expander('Pemeriksaan ukuran & rincian halaman', expanded=False):
+                    render_report(preflight_result, data, uploaded[0], print_size_label,
+                                  f'{method}:{hashlib.sha256(data).hexdigest()[:12]}')
                 price_for_size = (lambda selected_size: with_special_discount(calculate_with_toner_complexity(
                     config, selected_size, paper, mode, binding, qty, color, bw, override=None,
                     full_color_complexity_mode=full_color_complexity_mode, page_toner_pcts=page_toner_pcts,
                     color_pages_list=colors if page_toner_pcts and not full_color_complexity_mode else None,
                     print_route=pricing_route,
                 ), special_discount_pct, qty, config['dp'])) if total_pages_count > 0 else None
-                render_comparison(geometry_report, size_options, orientation, size, price_for_size,
+                with st.expander('Bandingkan ukuran & biaya', expanded=False):
+                    render_comparison(geometry_report, size_options, orientation, size, price_for_size,
                                   adjustment_fee, config['dp'], method)
 
 
+                if colors or blacks:
+                    with st.expander('📊 Jenis halaman & cakupan area tercetak', expanded=False):
+                        if page_toner_pcts:
+                            all_toner_items = ', '.join(
+                                f'<b>Hlm {p}:</b> {page_toner_pcts.get(p, 0.0):.1f}%'
+                                for p in sorted(page_toner_pcts)
+                            )
+                            st.markdown(
+                                f'<div style="font-size:0.8rem; font-weight:700; color:#0d7a76;">'
+                                f'Cakupan Area Nonputih Seluruh Halaman (1 s/d {len(page_toner_pcts)}):</div>'
+                                f'<div class="toner-scroll-box">{all_toner_items}</div>',
+                                unsafe_allow_html=True,
+                            )
+                        if page_toner_pcts:
+                            st.caption(f'Jumlah cakupan: {sum(page_toner_pcts.values()):.4f}% · '
+                                       f'Setara {sum(page_toner_pcts.values()) / 100:.4f} halaman tercetak penuh. '
+                                       'Warna, hitam, dan abu-abu dihitung sekali; termasuk bleed yang tercetak.')
+                        if full_color_complexity_mode:
+                            st.caption('Semua halaman dicetak dan ditagihkan sebagai warna di C70. '
+                                       + (f'Deteksi isi: {len(job["detected_colors"])} halaman berwarna dan {total - len(job["detected_colors"])} halaman tanpa warna.' if job else ''))
+                        st.write('**Halaman ke mesin warna:**', ', '.join(map(str, colors)) or 'Tidak ada')
+                        st.write('**Halaman ke mesin BW:**', ', '.join(map(str, blacks)) or 'Tidak ada')
 
+            else:
+                st.info('Unggah PDF untuk melihat seluruh halaman dan memeriksa ukuran berkas.')
 
-
-
-
+        if not total_pages_count:
+            with document_tab:
+                st.info('Hitung harga cetak terlebih dahulu untuk membuat estimasi atau nota.')
