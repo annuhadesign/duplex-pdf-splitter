@@ -15,7 +15,7 @@ def round_unit_up(value):
 
 
 def with_special_discount(result, percent, qty, dp_percent):
-    """Bulatkan harga lengkap/eks ke ribuan, lalu beri diskon khusus.
+    """Bulatkan harga normal, terapkan diskon oplah aman, lalu diskon khusus.
 
     Pembulatan harga berbasis HPP dan margin, sebelum diskon khusus dan jasa/order.
     Potongan dibulatkan ke rupiah terdekat (setengah dibulatkan naik) per eks.
@@ -30,8 +30,21 @@ def with_special_discount(result, percent, qty, dp_percent):
     if isinstance(qty, bool) or qty < 1 or int(qty) != qty:
         raise ValueError('Jumlah cetak harus bilangan bulat minimal 1.')
     value = dict(result)
-    raw_unit = result['unit']
-    before = round_unit_up(raw_unit)
+    raw_unit = result.get('base_unit_raw', result['unit'])
+    normal = round_unit_up(raw_unit)
+    before = normal
+    requested = Decimal(0)
+    auto_cut = 0
+    capped = False
+    if result.get('pricing_model') == 'hpp_margin':
+        floor = int(result['minimum_unit'])
+        if result.get('volume_discounts_enabled', False):
+            requested = max((Decimal(str(t['discount'])) for t in result.get('volume_tiers', [])
+                             if qty >= t['minimum']), default=Decimal(0))
+        desired_cut = int((Decimal(normal) * requested / 100).quantize(Decimal('1'), rounding=ROUND_HALF_UP))
+        before = max(floor, normal - desired_cut)
+        auto_cut = normal - before
+        capped = auto_cut < desired_cut
     cut = int((Decimal(before) * pct / 100).quantize(Decimal('1'), rounding=ROUND_HALF_UP))
     if result.get('pricing_model') == 'hpp_margin':
         floor = int(result['minimum_unit'])
@@ -43,17 +56,25 @@ def with_special_discount(result, percent, qty, dp_percent):
         value['max_discount_pct'] = float(limit)
         if before - cut < floor:
             raise ValueError(
-                f'Diskon {pct}% ditolak. Harga normal {rupiah(before)}/eks; '
+                f'Diskon khusus {pct}% ditolak. Harga setelah diskon oplah {rupiah(before)}/eks; '
                 f'harga minimum {rupiah(floor)}/eks untuk margin minimum '
-                f'{result["minimum_margin_pct"]:g}%. Batas diskon aman {limit}%.'
+                f'{result["minimum_margin_pct"]:g}%. Batas diskon khusus tambahan {limit}%.'
             )
-    value.update(unit_before_rounding=raw_unit, rounding_unit=before - raw_unit,
+    value.update(unit_before_rounding=raw_unit, rounding_unit=normal - raw_unit,
+                 unit_normal=normal, unit_after_volume=before,
+                 volume_discount_requested_pct=float(requested),
+                 volume_discount_pct=float(Decimal(auto_cut) / normal * 100) if normal else 0.0,
+                 volume_discount_unit=auto_cut, volume_discount_total=auto_cut * qty,
+                 volume_discount_capped=capped,
                  unit_before_special=before, special_discount_pct=float(pct),
                  special_discount_unit=cut, special_discount_total=cut * qty,
                  unit=before - cut, total=(before - cut) * qty)
-    value['dp'] = int(value['total'] * dp_percent / 100)
+    value['dp'] = int((Decimal(value['total']) * Decimal(str(dp_percent)) / 100).to_integral_value(rounding=ROUND_CEILING))
     if result.get('pricing_model') == 'hpp_margin':
         profit = Decimal(str(value['unit'])) - Decimal(str(result['hpp_unit']))
+        value['hpp_total'] = float(Decimal(str(result['hpp_unit'])) * qty)
+        value['total_discount_pct'] = float(Decimal(normal - value['unit']) / normal * 100) if normal else 0.0
+        value['discount'] = value['volume_discount_pct']
         value['profit_unit'] = float(profit)
         value['profit_total'] = float(profit * qty)
         value['actual_margin_pct'] = float(profit / value['unit'] * 100) if value['unit'] else None

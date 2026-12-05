@@ -4,12 +4,20 @@ from decimal import Decimal, InvalidOperation, ROUND_CEILING
 from production_costs import calculate_production
 
 PRICING_KEY = 'pricing_policy'
+DEFAULT_VOLUME_TIERS = [
+    {'minimum': qty, 'discount': discount}
+    for qty, discount in [(1, 0), (5, 2), (10, 3), (25, 5), (50, 8),
+                          (100, 10), (200, 12), (300, 14), (500, 17),
+                          (750, 19), (1000, 20)]
+]
 DEFAULT_POLICY = {
-    'schema_version': 1,
+    'schema_version': 2,
     'bw_margin_pct': 40.0,
     'c70_margin_pct': 50.0,
     'mixed_margin_pct': 45.0,
     'minimum_margin_pct': 25.0,
+    'volume_discounts_enabled': True,
+    'volume_tiers': DEFAULT_VOLUME_TIERS,
 }
 ROUTE_LABELS = {'bw': 'Semua BW', 'c70': 'Semua C70', 'mixed': 'Campuran mesin'}
 
@@ -39,6 +47,29 @@ def get_policy(config):
         target = number(policy[f'{route}_margin_pct'], 'Target margin')
         if not minimum <= target < 100:
             raise ValueError('Target margin setiap metode harus minimal sebesar margin minimum dan kurang dari 100%.')
+    if not isinstance(policy['volume_discounts_enabled'], bool):
+        raise ValueError('Status diskon otomatis harus aktif atau nonaktif.')
+    tiers = policy['volume_tiers']
+    if not isinstance(tiers, list) or not tiers:
+        raise ValueError('Isi minimal satu jenjang diskon, mulai dari 1 eks.')
+    normalized = []
+    for tier in tiers:
+        if not isinstance(tier, dict) or 'minimum' not in tier or 'discount' not in tier:
+            raise ValueError('Setiap jenjang harus memiliki minimum eks dan diskon.')
+        qty = number(tier['minimum'], 'Minimum eks')
+        discount = number(tier['discount'], 'Diskon oplah')
+        if qty != int(qty) or not 1 <= qty <= 1000 or not 0 <= discount <= 100:
+            raise ValueError('Minimum eks harus bilangan bulat 1–1.000 dan diskon 0–100%.')
+        normalized.append({'minimum': int(qty), 'discount': float(discount)})
+    normalized.sort(key=lambda tier: tier['minimum'])
+    if normalized[0]['minimum'] != 1 or normalized[0]['discount'] != 0:
+        raise ValueError('Jenjang pertama harus 1 eks dengan diskon 0%.')
+    if len({tier['minimum'] for tier in normalized}) != len(normalized):
+        raise ValueError('Minimum eks tidak boleh duplikat.')
+    if any(b['discount'] < a['discount'] for a, b in zip(normalized, normalized[1:])):
+        raise ValueError('Diskon tidak boleh menurun ketika jumlah cetak bertambah.')
+    policy['volume_tiers'] = normalized
+    policy['schema_version'] = 2
     return policy
 
 
@@ -54,7 +85,8 @@ def calculate_margin(config, size, paper, mode, binding, qty, color, bw,
                      page_toner_pcts=None, color_pages_list=None, print_route=None):
     """Return harga sebelum pembulatan; finalisasi selalu via with_special_discount.
 
-    Tarif tetap dan diskon otomatis lama tidak dipakai. Pengali simplex berlaku
+    Tarif tetap lama tidak dipakai. Jenjang oplah berlaku saat finalisasi harga.
+    Pengali simplex berlaku
     pada harga isi, hardcover pada harga finishing; keduanya penyesuaian HARGA,
     bukan klaim tambahan biaya mesin. HPP tetap memakai biaya admin yang tercatat.
     """
@@ -100,6 +132,9 @@ def calculate_margin(config, size, paper, mode, binding, qty, color, bw,
         'target_margin_pct': float(target), 'minimum_margin_pct': float(minimum),
         'hpp_unit': float(cost), 'hpp_total': float(cost * qty),
         'minimum_unit': floor, 'production': hpp,
+        'volume_discounts_enabled': policy['volume_discounts_enabled'],
+        'volume_tiers': policy['volume_tiers'], 'base_unit_raw': float(raw),
+        'content_price': float(content_price),
         'unit': float(raw), 'total': float(raw * qty),
         'dp': int(raw * qty * number(config['dp'], 'DP') / 100),
         'discount': 0, 'finishing_discount': 0, 'finishing': float(finishing_price),

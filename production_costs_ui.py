@@ -61,7 +61,31 @@ def edit_costs(config, version):
     return costs
 
 
+def render_sale_details(result, qty):
+    """Rincian harga jual untuk UI; tidak diteruskan ke teks nota/penawaran."""
+    if result.get('pricing_model') != 'hpp_margin':
+        return
+    st.markdown('**Rincian Harga Jual Cetak**')
+    components = [
+        ('Cetak isi sebelum diskon', result['content_price']),
+        ('Finishing / penjilidan sebelum diskon', result['finishing']),
+        ('Pembulatan harga normal', result['rounding_unit']),
+        ('Harga normal', result['unit_normal']),
+        ('Potongan diskon oplah', -result['volume_discount_unit']),
+        ('Potongan diskon khusus', -result['special_discount_unit']),
+        ('Harga cetak akhir (termasuk finishing)', result['unit']),
+    ]
+    def money(value):
+        return 'Rp ' + f'{value:,.2f}'.replace(',', '_').replace('.', ',').replace('_', '.')
+    st.dataframe([{'Komponen harga jual': label, 'Per eks': money(value),
+                   'Total pesanan': money(value * qty)} for label, value in components],
+                 hide_index=True, use_container_width=True)
+    st.caption('Harga finishing di atas sudah termasuk dalam harga per eks. Diskon oplah dan diskon khusus '
+               'memotong harga cetak lengkap; rincian finishing tidak dicantumkan terpisah di nota pelanggan.')
+
+
 def render_production(config, size, paper, qty, color, bw, result, *, show_title=True, page_coverage=None, color_pages=None):
+    render_sale_details(result, qty)
     if show_title:
         st.subheader('HPP & Laba Cetak')
     st.caption(f'Rincian biaya produksi · {size} · {paper} · {qty:,} eks'.replace(',', '.'))
@@ -95,8 +119,8 @@ def render_production(config, size, paper, qty, color, bw, result, *, show_title
         rows.append({'Komponen': label, 'Per eks': money(item['unit']), 'Total pesanan': money(item['total'])})
     if result.get('pricing_model') == 'hpp_margin':
         rows.extend([
-            {'Komponen': 'Harga normal sebelum diskon', 'Per eks': money(result['unit_before_special']),
-             'Total pesanan': money(result['unit_before_special'] * qty)},
+            {'Komponen': 'Harga normal sebelum diskon', 'Per eks': money(result['unit_normal']),
+             'Total pesanan': money(result['unit_normal'] * qty)},
             {'Komponen': 'Harga minimum aman', 'Per eks': money(result['minimum_unit']),
              'Total pesanan': money(result['minimum_unit'] * qty)},
         ])
@@ -117,7 +141,7 @@ def render_production(config, size, paper, qty, color, bw, result, *, show_title
             st.info('Pendapatan cetak sama dengan HPP (impas).')
     if result.get('pricing_model') == 'hpp_margin':
         st.caption(f'Target margin dasar {result["target_margin_pct"]:g}% · minimum setelah diskon '
-                   f'{result["minimum_margin_pct"]:g}% · diskon maksimum aman {result["max_discount_pct"]:.2f}%. '
+                   f'{result["minimum_margin_pct"]:g}% · sisa diskon khusus aman {result["max_discount_pct"]:.2f}% setelah diskon oplah. '
                    'Margin aktual dapat lebih tinggi akibat pembulatan atau pengali harga.')
         if result['content_price_factor'] != 1 or result['finishing_price_factor'] != 1:
             st.caption(f'Pengali harga isi {result["content_price_factor"]:g}×; '
@@ -160,10 +184,13 @@ def render_simulation(draft, calculate):
         st.error(f'Simulasi belum dapat ditagihkan: {exc}')
         return
     st.caption(f'Harga kalkulasi {rp(result["unit_before_rounding"])}/eks → '
-               f'pembulatan ke atas ke ribuan {rp(result["unit_before_special"])}/eks · '
+               f'harga normal {rp(result["unit_normal"])}/eks · '
                f'harga setelah diskon khusus {rp(result["unit"])}/eks.')
     st.caption(f'Target margin {result["target_margin_pct"]:g}% · '
-               f'margin minimum {result["minimum_margin_pct"]:g}%. Diskon otomatis tidak dipakai.')
+               f'margin minimum {result["minimum_margin_pct"]:g}% · diskon oplah aktual '
+               f'{result["volume_discount_pct"]:.2f}% (jenjang {result["volume_discount_requested_pct"]:g}%).')
+    if result['volume_discount_capped']:
+        st.info('Diskon oplah simulasi dibatasi pada harga minimum aman.')
     if result['coverage_assumed_full']:
         st.caption('Tanpa data cakupan: toner halaman warna diasumsikan 100%.')
     render_production(draft, size, paper, qty, color + bw if use_c70 else color, 0 if use_c70 else bw,

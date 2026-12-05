@@ -27,6 +27,7 @@ from preflight_ui import (
 from print_documents import (build_documents, safe_filename, with_adjustment, with_special_discount,
                              invoice_totals, SHIPPING_VENDORS, PAYMENT_SCHEMES)
 from text_export import render_text_export
+from quantity_offers import render_quantity_offers
 from pricing import PRICING_KEY, get_policy, validate_pricing, calculate_margin, ROUTE_LABELS
 from production_costs import COST_KEY
 from production_costs_ui import edit_costs, render_production, render_simulation
@@ -1254,7 +1255,7 @@ with col_main:
                     st.json(config['prices'])
 
             with st.container(key='card_admin_tiers'):
-                st.subheader('2. Batas Aman Diskon')
+                st.subheader('2. Diskon Oplah & Batas Margin')
                 draft[PRICING_KEY]['minimum_margin_pct'] = st.number_input(
                     'Margin minimum setelah diskon (%)', min_value=0.0, max_value=99.0,
                     value=float(draft[PRICING_KEY]['minimum_margin_pct']), step=1.0,
@@ -1262,7 +1263,20 @@ with col_main:
                 st.caption('Harga minimum = HPP ÷ (1 − margin minimum), dibulatkan naik ke rupiah utuh. '
                            'Diskon khusus diperiksa setelah pembulatan harga; potongan yang melewati batas ditolak. '
                            'Ongkir dan jasa penyesuaian tidak masuk diskon atau laba cetak.')
-                st.info('Diskon otomatis oplah dan finishing dinonaktifkan. Gunakan diskon khusus sesuai batas aman pesanan.')
+                draft[PRICING_KEY]['volume_discounts_enabled'] = st.checkbox(
+                    'Aktifkan diskon otomatis berdasarkan jumlah cetak',
+                    value=draft[PRICING_KEY]['volume_discounts_enabled'], key=f'volume-enabled:{version}')
+                draft[PRICING_KEY]['volume_tiers'] = st.data_editor(
+                    draft[PRICING_KEY]['volume_tiers'], num_rows='dynamic',
+                    key=f'volume-tiers:{version}', hide_index=True, use_container_width=True,
+                    column_config={
+                        'minimum': st.column_config.NumberColumn('Mulai jumlah (eks)', min_value=1, max_value=1000, step=1, required=True),
+                        'discount': st.column_config.NumberColumn('Diskon oplah (%)', min_value=0.0, max_value=100.0, step=0.5, required=True),
+                    })
+                st.caption('Diskon berlaku pada harga cetak lengkap, termasuk finishing. Jenjang pertama 1 eks = 0%; '
+                           'diskon tidak boleh menurun pada jumlah yang lebih besar. Diskon oplah otomatis dibatasi '
+                           'harga minimum aman. Diskon khusus dihitung sesudah diskon oplah dan tetap ditolak jika melewati batas.')
+                st.info('Diskon finishing terpisah tidak ditumpuk lagi. Pengaturan jenjang lama digantikan oleh tabel di atas.')
                 draft['tiers'] = []
                 draft['finishing_discount'] = 0
                 draft['finishing_cap'] = 0
@@ -1472,7 +1486,7 @@ with col_main:
                             special_discount_pct = draft_widget(
                                 st.number_input, 'special_discount_pct', 'Diskon khusus harga per eks (%)',
                                 min_value=0.0, max_value=100.0, value=0.0, step=0.1,
-                                help='Harga berbasis HPP dan target margin, dibulatkan naik ke ribuan, lalu dipotong diskon khusus. Diskon melewati margin minimum ditolak. Ongkir dan penyesuaian berkas tidak dipotong.',
+                                help='Harga berbasis HPP dan target margin, dibulatkan naik ke ribuan, lalu mendapat diskon oplah. Diskon khusus berlaku setelahnya dan ditolak jika melewati margin minimum. Ongkir dan penyesuaian berkas tidak dipotong.',
                             )
                         st.caption('Nilai 0% tidak mengubah harga. Hanya diskon khusus di atas 0% yang dicantumkan pada estimasi dan nota pelanggan.')
 
@@ -1586,7 +1600,11 @@ with col_main:
                 elif total_pages_count:
                     st.caption(f'Subtotal cetak {rp(r["subtotal"])} · penyesuaian sekali/order {rp(r["adjustment"])}')
                     st.caption(f'Harga kalkulasi {rp(r["unit_before_rounding"])}/eks → '
-                               f'pembulatan ke atas ke ribuan {rp(r["unit_before_special"])}/eks, sebelum diskon khusus.')
+                               f'harga normal {rp(r["unit_normal"])}/eks setelah pembulatan ke atas ke ribuan.')
+                    st.caption(f'Diskon oplah {r["volume_discount_pct"]:.2f}% '
+                               f'({rp(r["volume_discount_unit"])}/eks) → {rp(r["unit_after_volume"])}/eks.')
+                    if r['volume_discount_capped']:
+                        st.info('Diskon oplah dibatasi pada harga minimum aman agar margin tetap terjaga.')
                     if special_discount_pct > 0:
                         st.caption(f'Harga sebelum diskon khusus {rp(r["unit_before_special"])}/eks · '
                                    f'diskon khusus {special_discount_pct}% = {rp(r["special_discount_unit"])}/eks · '
@@ -1606,7 +1624,7 @@ with col_main:
                     f'<div><div style="font-size: 0.62rem; font-weight: 600; color: #526c6d;">TOTAL HAL</div><div style="font-size: 0.98rem; font-weight: 700; color: #162627;">{total_pages_count}</div></div>'
                     f'<div><div style="font-size: 0.62rem; font-weight: 600; color: #526c6d;">HITAM PUTIH</div><div style="font-size: 0.98rem; font-weight: 700; color: #0d7a76;">{bw}</div></div>'
                     f'<div><div style="font-size: 0.62rem; font-weight: 600; color: #526c6d;">WARNA</div><div style="font-size: 0.98rem; font-weight: 700; color: #e25c86;">{color}</div></div>'
-                    f'<div><div style="font-size: 0.62rem; font-weight: 600; color: #526c6d;">TARGET MARGIN</div><div style="font-size: 0.98rem; font-weight: 700; color: #0d7a76;">{r.get("target_margin_pct", 0):g}%</div></div>'
+                    f'<div><div style="font-size: 0.62rem; font-weight: 600; color: #526c6d;">DISKON OPLAH</div><div style="font-size: 0.98rem; font-weight: 700; color: #0d7a76;">{r.get("volume_discount_pct", 0):.2f}%</div></div>'
                     f'<div><div style="font-size: 0.62rem; font-weight: 600; color: #526c6d;">DISKON KHUSUS</div><div style="font-size: 0.98rem; font-weight: 700; color: #0d7a76;">{r.get("special_discount_pct", 0):g}%</div></div>'
                     f'</div>'
                     f'</div>',
@@ -1614,8 +1632,8 @@ with col_main:
                 )
 
                 if total_pages_count > 0:
-                    st.caption(f'Harga minimum {rp(r["minimum_unit"])}/eks · batas diskon aman {r["max_discount_pct"]:.2f}% '
-                               f'dari harga normal {rp(r["unit_before_special"])}/eks.')
+                    st.caption(f'Harga minimum {rp(r["minimum_unit"])}/eks · sisa batas diskon khusus {r["max_discount_pct"]:.2f}% '
+                               f'dari harga setelah diskon oplah {rp(r["unit_before_special"])}/eks.')
                     if r['coverage_assumed_full']:
                         st.warning('Cakupan warna belum tersedia: estimasi toner memakai cakupan 100%. Unggah PDF untuk harga sesuai isi.')
                     if full_color_complexity_mode:
@@ -1743,6 +1761,14 @@ with col_main:
 
 
             render_quote_card(screen)
+
+        if total_pages_count > 0:
+            render_quantity_offers(
+                config, r, title=title,
+                specification=(f'{print_size_label} | {paper} | {mode} | {binding} | '
+                               f'{color} hlm mesin warna + {bw} hlm mesin BW'),
+                qty=qty, special_discount=special_discount_pct, key=method,
+            )
 
         if geometry_report:
             with col_left:
