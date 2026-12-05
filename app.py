@@ -919,8 +919,6 @@ div[data-baseweb="input"]:focus-within, div[data-baseweb="select"] > div:focus-w
 }
 
 /* Quote and session action form a single footer in the fixed desktop sidebar. */
-.st-key-canvas_main [role=tab][aria-selected=true] { color: #0d7a76 !important; }
-.st-key-canvas_main [data-baseweb=tab-highlight] { background-color: #0d7a76 !important; }
 iframe[title="pdf_reader.litnus_pdf_reader"] {border:0!important;border-radius:16px!important;clip-path:inset(0 round 16px);background:#f4faf8!important;color-scheme:light;display:block;}
 .st-key-nav_quote { width: 100%; margin-bottom: 0.65rem; }
 .st-key-nav_quote iframe { display: block; width: 100% !important; border: 0; }
@@ -943,6 +941,83 @@ iframe[title="pdf_reader.litnus_pdf_reader"] {border:0!important;border-radius:1
 @media (max-width: 540px) {
     .st-key-calculation_results .stat-grid-4 { grid-template-columns: minmax(0, 1fr); }
 }
+/* Result tabs: large primary navigation, smaller document sub-tabs. */
+.results-title{font-size:1.14rem!important;font-weight:700!important;color:#164b47!important;margin:1rem 0 .15rem!important;padding:0!important;}
+[data-testid="stTabs"] [role="tablist"]{
+ display:flex!important;gap:6px!important;width:100%!important;padding:6px!important;
+ background:#e2efec!important;border:1px solid #b5d4ce!important;border-radius:16px!important;
+ box-shadow:inset 0 1px 0 #ffffffb3;overflow:visible!important;
+}
+[data-testid="stTabs"] [role="tab"]{
+ flex:1 1 0!important;min-width:0!important;min-height:50px!important;height:auto!important;
+ justify-content:center!important;align-items:center!important;gap:8px!important;padding:10px 12px!important;
+ border:1px solid transparent!important;border-radius:11px!important;
+ background:transparent!important;color:#315e58!important;white-space:normal!important;
+ transition:background .15s ease,box-shadow .15s ease;
+}
+[data-testid="stTabs"] [role="tab"] p{
+ font-size:.85rem!important;font-weight:600!important;line-height:1.4!important;text-align:center!important;
+ color:inherit!important;white-space:normal!important;margin:0!important;
+}
+[data-testid="stTabs"] [role="tab"]:hover:not([aria-selected="true"]){background:#f7fcfa!important;border-color:#a5c9c1!important;}
+[data-testid="stTabs"] [role="tab"][aria-selected="true"]{
+ background:var(--litnus-green-gradient)!important;color:#fff!important;border-color:#0b7671!important;
+ box-shadow:0 4px 10px #0b6e6d26,inset 0 1px 0 #ffffff24!important;
+}
+[data-testid="stTabs"] [role="tab"]:focus-visible{outline:3px solid #368e83!important;outline-offset:3px!important;}
+[data-testid="stTabs"] .react-aria-SelectionIndicator,
+[data-testid="stTabs"] [role="tablist"]::after,
+[data-testid="stTabs"] [data-baseweb="tab-highlight"],
+[data-testid="stTabs"] [data-baseweb="tab-border"]{display:none!important;}
+.st-key-result_navigation [role="tablist"]:not([role="tabpanel"] [role="tablist"]){gap:8px!important;padding:8px!important;border-radius:19px!important;}
+.st-key-result_navigation [role="tab"]:not([role="tabpanel"] [role="tab"]){min-height:64px!important;border-radius:13px!important;background:#f5faf8!important;border-color:#c6ddd7!important;}
+.st-key-result_navigation [role="tab"]:not([role="tabpanel"] [role="tab"])[aria-selected="true"]{background:var(--litnus-green-gradient)!important;border-color:#0b7671!important;}
+.st-key-result_navigation [role="tab"]:not([role="tabpanel"] [role="tab"]) p{font-size:.95rem!important;font-weight:700!important;}
+.st-key-result_navigation [role="tab"]:not([role="tabpanel"] [role="tab"])::before{
+ content:"";width:22px;height:22px;flex:0 0 22px;background:currentColor;
+ mask:var(--tab-icon) center/contain no-repeat;-webkit-mask:var(--tab-icon) center/contain no-repeat;
+}
+.st-key-result_navigation [role="tab"]:nth-of-type(1){--tab-icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M4 4v16h16M8 15v-4m5 4V7m5 8v-6'/%3E%3C/svg%3E");}
+.st-key-result_navigation [role="tab"]:nth-of-type(2){--tab-icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M12 5v15M3 4h5a4 4 0 014 2 4 4 0 014-2h5v15h-5a4 4 0 00-4 2 4 4 0 00-4-2H3z'/%3E%3C/svg%3E");}
+.st-key-result_navigation [role="tab"]:nth-of-type(3){--tab-icon:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5 3h14v18l-3-2-4 2-4-2-3 2zM9 8h6M9 12h6'/%3E%3C/svg%3E");}
+/* Streamlit selectbox/multiselect: both current React Aria and older Base Web. */
+:is([data-testid="stSelectbox"],[data-testid="stMultiSelect"]) [role="group"],
+:is([data-testid="stSelectbox"],[data-testid="stMultiSelect"]) [data-baseweb="select"]>div{
+ background:#f5fbf9!important;border:1px solid #a9cbc3!important;border-radius:12px!important;
+ min-height:44px!important;box-shadow:inset 0 1px 0 #fff!important;color:#174d46!important;
+}
+:is([data-testid="stSelectbox"],[data-testid="stMultiSelect"]) [role="group"]:hover,
+:is([data-testid="stSelectbox"],[data-testid="stMultiSelect"]) [data-baseweb="select"]>div:hover{border-color:#438e80!important;}
+:is([data-testid="stSelectbox"],[data-testid="stMultiSelect"]) [role="group"]:focus-within,
+:is([data-testid="stSelectbox"],[data-testid="stMultiSelect"]) [data-baseweb="select"]>div:focus-within{border-color:#0b7b73!important;box-shadow:0 0 0 3px #0b7b731c!important;background:#fff!important;}
+:is([data-testid="stSelectbox"],[data-testid="stMultiSelect"]) input{color:#174d46!important;background:transparent!important;caret-color:#087e77!important;}
+:is([data-testid="stSelectbox"],[data-testid="stMultiSelect"]) button{background:transparent!important;color:#08776d!important;border:0!important;border-radius:10px!important;}
+:is([data-testid="stSelectbox"],[data-testid="stMultiSelect"]) button svg{color:#08776d!important;}
+:is([data-testid="stSelectbox"],[data-testid="stMultiSelect"]) [role="group"]:has(input:disabled){background:#e6eeeb!important;opacity:.65;}
+/* Options are rendered in a portal outside the app's scrolling canvas. */
+:is([data-testid="stSelectboxVirtualDropdown"],[data-testid="stSelectboxDropdown"],[data-testid="stMultiSelectDropdown"],[data-testid="stMultiSelectVirtualDropdown"]),
+[data-baseweb="popover"]:has([role="listbox"]){
+ background:#f8fcfa!important;color:#174d46!important;border:1px solid #a8cdc3!important;
+ border-radius:14px!important;box-shadow:0 12px 32px #164c4230!important;overflow:hidden!important;color-scheme:light;
+}
+[role="listbox"]{background:#f8fcfa!important;color:#174d46!important;border-radius:12px!important;scrollbar-color:#579b8d #e7f1ed;}
+[role="listbox"] [role="option"]{color:#174d46!important;background:transparent!important;border-radius:7px!important;}
+[role="listbox"] [role="option"]:is(:hover,[data-focused="true"],[data-highlighted="true"]){background:#dcefe8!important;color:#0b584f!important;}
+[role="listbox"] [role="option"][aria-selected="true"]{background:#087e77!important;color:#fff!important;}
+[role="listbox"] [role="option"] :is([data-item-hl],span,p){color:inherit!important;}
+@media(max-width:640px){
+ [data-testid="stTabs"] [role="tablist"]{gap:4px!important;padding:5px!important;}
+ [data-testid="stTabs"] [role="tab"]{padding:9px 5px!important;min-height:58px!important;}
+ [data-testid="stTabs"] [role="tab"] p{font-size:.74rem!important;}
+ .st-key-result_navigation [role="tablist"]:not([role="tabpanel"] [role="tablist"]){gap:4px!important;padding:5px!important;}
+ .st-key-result_navigation [role="tab"]:not([role="tabpanel"] [role="tab"]){flex-direction:column!important;gap:6px!important;min-height:88px!important;padding:10px 5px!important;}
+ .st-key-result_navigation [role="tab"]:not([role="tabpanel"] [role="tab"]) p{font-size:.78rem!important;}
+}
+@media(prefers-reduced-motion:reduce){[data-testid="stTabs"] [role="tab"]{transition:none!important;}}
+@media(max-width:360px){
+ .st-key-result_navigation [role="tab"]:not([role="tabpanel"] [role="tab"]) p{font-size:.7rem!important;overflow-wrap:normal!important;word-break:normal!important;}
+}
+
 </style>''', unsafe_allow_html=True)
 
 
@@ -1541,9 +1616,11 @@ with col_main:
                         st.error(str(e))
                         st.stop()
 
-        price_tab, inspect_tab, document_tab = st.tabs([
-            'Harga & penawaran', 'PDF & pemeriksaan', 'Estimasi & nota',
-        ])
+        with st.container(key='result_navigation'):
+            st.markdown('<h2 class="results-title">Hasil perhitungan &amp; analisis</h2>', unsafe_allow_html=True)
+            price_tab, inspect_tab, document_tab = st.tabs([
+                'Harga & penawaran', 'PDF & pemeriksaan', 'Estimasi & nota',
+            ])
 
         if full_color_complexity_mode and method == 'Jumlah halaman saja':
             color, bw = color + bw, 0

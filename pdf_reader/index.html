@@ -20,7 +20,22 @@ button svg{width:24px;height:24px;display:block;stroke:currentColor;stroke-width
 .pdfViewer.book-spreads .spread>.page{margin:8px 0!important}
 .pdfViewer.book-spreads .spread>.page[data-page-number="1"]{grid-column:2}
 
-button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #b78c26;outline-offset:1px}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #328f81;outline-offset:2px}
+.pdf-select{display:inline-flex;min-width:0;max-width:100%;position:relative}
+.pdf-select-trigger{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:42px;padding:8px 11px;background:#f8fcfa;border:1px solid #a7c9c1;border-radius:10px;color:#174d46;box-shadow:inset 0 1px 0 #fff;font-weight:500;text-align:left}
+.pdf-select-trigger:hover:not(:disabled){background:#e6f3ed;border-color:#398a7b}
+.pdf-select-trigger[aria-expanded="true"]{background:#fff;border-color:#087e77;box-shadow:0 0 0 3px #087e771c}
+.pdf-select-trigger svg{width:18px;height:18px;stroke-width:2.5;flex:0 0 18px;color:#08776d}
+.pdf-select-trigger[aria-expanded="true"] svg{transform:rotate(180deg)}
+.pdf-select-label{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
+#zoom-trigger{width:136px}#scrollMode-trigger{width:180px}#spreadMode-trigger{width:208px}
+.pdf-select-menu{position:fixed;z-index:10000;overflow-y:auto;overscroll-behavior:contain;margin:0;padding:5px;list-style:none;background:#f8fcfa;border:1px solid #a7c9c1;border-radius:13px;box-shadow:0 12px 30px #164c4233;color:#174d46;scrollbar-color:#579b8d #e7f1ed}
+.pdf-select-option{display:flex;align-items:center;gap:10px;min-height:42px;padding:9px 10px;border-radius:8px;cursor:pointer;line-height:1.4;overflow-wrap:anywhere}
+.pdf-select-option::after{content:"";width:8px;height:13px;margin-left:auto;flex:0 0 8px;border-right:2px solid transparent;border-bottom:2px solid transparent;transform:rotate(42deg) translateY(-2px)}
+.pdf-select-option.active{background:#dcefe8;color:#0b584f;box-shadow:inset 0 0 0 1px #84b5a9}
+.pdf-select-option[aria-selected="true"]{background:#087e77;color:white}
+.pdf-select-option[aria-selected="true"]::after{border-color:currentColor}
+.pdf-select-option[aria-selected="true"].active{box-shadow:inset 0 0 0 2px #064e49}
 #pageNumber{width:62px}#zoom{width:132px}#searchInput{width:180px;min-width:90px}#findStatus{font-size:12px;min-width:90px}
 #stage{height:530px;position:relative;background:#dfe8e6}
 #viewerContainer{position:absolute;inset:0;overflow:auto;overscroll-behavior:contain;scrollbar-color:#3d8177 #dfe8e6}
