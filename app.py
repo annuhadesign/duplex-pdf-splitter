@@ -9,6 +9,7 @@ import fitz
 import streamlit as st
 from engine import (
     measure_printed_area,
+    PRINT_CHOICES, SPLIT_CHOICES, print_job_signature, analyze_print_job,
     parse_page_input,
     add_duplex_pairs,
     split_pdf_by_pages,
@@ -26,7 +27,7 @@ from preflight_ui import (
 from print_documents import (build_documents, safe_filename, with_adjustment, with_special_discount,
                              invoice_totals, SHIPPING_VENDORS, PAYMENT_SCHEMES)
 from text_export import render_text_export
-from production_costs import COST_KEY, calculate_c70_price
+from production_costs import COST_KEY
 from production_costs_ui import edit_costs, render_production, render_simulation
 
 BRAND_ASSETS = Path(__file__).resolve().parent / 'assets'
@@ -50,15 +51,19 @@ MENU = {
         'Analisis warna otomatis',
         '<path d="M12 2.69l5.66 5.66a8 8 0 1 1-11.31 0z"/>',
     ),
-    'Pilah Halaman PDF': (
-        'Pilih halaman manual',
-        '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="16" y2="17"/>',
-    ),
     'Admin Tarif': (
         None,
         '<rect x="3" y="11" width="18" height="10" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
     ),
 }
+
+# Keep internal page keys compatible with existing saved drafts.
+MENU = {key: MENU[key] for key in ('Deteksi Warna PDF', 'Kalkulator Cepat', 'Admin Tarif')}
+MENU_LABELS.update({'Deteksi Warna PDF': 'Hitung Harga Cetak', 'Kalkulator Cepat': 'Estimasi Tanpa PDF'})
+MENU_HELP.update({
+    'Deteksi Warna PDF': 'Unggah PDF, pilih cara cetak, lalu hitung harga. Pemilahan otomatis dan manual tersedia di sini.',
+    'Kalkulator Cepat': 'Perkirakan harga dari jumlah halaman tanpa mengunggah PDF.',
+})
 
 
 @st.cache_data(show_spinner=False)
@@ -101,10 +106,10 @@ def calculate_with_toner_complexity(
     full_color_complexity_mode=False,
     page_toner_pcts=None,
 ):
-    if full_color_complexity_mode:
-        return calculate_c70_price(d, size, paper, mode, binding, qty, color, bw, page_toner_pcts)
-    base_res = calculate(d, size, paper, mode, binding, qty, color, bw, override)
-    base_res.setdefault('avg_toner_pct', 0.0)
+    # Cakupan hanya untuk HPP. Semua halaman C70 memakai tarif jual warna.
+    billed_color, billed_bw = (color + bw, 0) if full_color_complexity_mode else (color, bw)
+    base_res = calculate(d, size, paper, mode, binding, qty, billed_color, billed_bw, override)
+    base_res['avg_toner_pct'] = round(sum(page_toner_pcts.values()) / len(page_toner_pcts), 2) if page_toner_pcts else 0.0
     base_res.setdefault('toner_savings_unit', 0)
     base_res.setdefault('toner_savings_total', 0)
     base_res.setdefault('avg_page_rate', base_res.get('color_rate', 0))
@@ -949,6 +954,7 @@ def reset_prelim_and_selection(method_name):
         st.session_state[f'widget:draft:{m}:roman'] = 0
         st.session_state[f'draft:{m}:selection'] = ''
         st.session_state[f'widget:draft:{m}:selection'] = ''
+    st.session_state.pop('print_job', None)
     st.session_state.pop('analysis', None)
     st.session_state.pop('fc_toner_analysis', None)
 
@@ -1004,10 +1010,21 @@ admin = logged_in and st.user.get('email') in secrets.get('admin_emails', [])
 if 'anon_name' not in st.session_state:
     st.session_state['anon_name'] = 'Tamu Studio'
 
-screen = st.session_state.setdefault('workspace', 'Admin Tarif' if logged_in else 'Kalkulator Cepat')
+screen = st.session_state.setdefault('workspace', 'Deteksi Warna PDF')
+if screen == 'Pilah Halaman PDF':
+    screen = 'Deteksi Warna PDF'
+    st.session_state['workspace'] = screen
+    # Carry the active PDF and draft into the unified workspace once.
+    for key, value in list(st.session_state.items()):
+        if key.startswith(('draft:Pilih halaman manual:', 'pdf:Pilih halaman manual')):
+            destination = key.replace('Pilih halaman manual', 'Analisis warna otomatis', 1)
+            if destination not in st.session_state:
+                st.session_state[destination] = value
+    st.session_state['draft:Analisis warna otomatis:print_choice'] = PRINT_CHOICES[2]
+    st.session_state['draft:Analisis warna otomatis:split_method'] = SPLIT_CHOICES[1]
 if not logged_in and screen == 'Admin Tarif':
-    screen = 'Kalkulator Cepat'
-    st.session_state['workspace'] = 'Kalkulator Cepat'
+    screen = 'Deteksi Warna PDF'
+    st.session_state['workspace'] = screen
 
 if logged_in:
     raw_name = st.user.get('name') or st.user.get('email', 'User').split('@')[0]
@@ -1333,6 +1350,10 @@ with col_main:
             selection = ''
             force = False
             full_color_complexity_mode = False
+            print_choice = PRINT_CHOICES[0]
+            split_method = SPLIT_CHOICES[0]
+            pair = True
+            job = None
             manual_toner_pct = 35.0
             sensitivity = 25
             pct = 0.10
@@ -1342,8 +1363,8 @@ with col_main:
             with st.container(key='card_naskah'):
                 st.markdown(
                     f'<div class="card-header-row">'
-                    f'<h3 class="card-title">Naskah &amp; Halaman</h3>'
-                    f'<span class="card-action-link">{method}</span>'
+                    f'<h3 class="card-title">{"Naskah &amp; Halaman" if method == "Jumlah halaman saja" else "1. Unggah PDF"}</h3>'
+                    f'<span class="card-action-link">{"Estimasi manual" if method == "Jumlah halaman saja" else "Satu file, semua pilihan cetak"}</span>'
                     f'</div>',
                     unsafe_allow_html=True,
                 )
@@ -1367,76 +1388,41 @@ with col_main:
                         st.caption(f'📄 Berkas aktif: **{uploaded[0]}**')
                         st.button('Lepas PDF', key=f'remove:{method}', on_click=remove_pdf, args=(upload_key, pdf_key, method))
 
-                    if method == 'Analisis warna otomatis':
-                        st.markdown(
-                            '<div style="font-size: 0.84rem; font-weight: 700; color: #0d7a76; margin: 0.55rem 0 0.35rem 0;">'
-                            '🎨 Deteksi Warna &amp; Cakupan Area Tercetak</div>',
-                            unsafe_allow_html=True,
-                        )
-                        force = draft_widget(
-                            st.checkbox,
-                            'force_bw',
-                            'Paksa SEMUA Halaman Menjadi BW',
-                            value=False,
-                        )
-                        full_color_complexity_mode = draft_widget(
-                            st.checkbox,
-                            'full_color_complexity',
-                            'Cetak C70 — Hitung cakupan area nonputih tiap halaman',
-                            value=False,
-                            disabled=force,
-                            help=(
-                                'Seluruh halaman dicetak di C70. Deteksi warna/BW tetap berjalan. '
-                                'Cakupan menghitung warna, hitam, dan abu-abu terhadap luas seluruh halaman PDF. '
-                                'Harga jual mengikuti HPP dan margin C70 yang diatur admin.'
-                            ),
-                        )
+                    st.markdown('**2. Pilih cara cetak**')
+                    print_choice = draft_widget(
+                        st.radio, 'print_choice', 'Cara cetak', options=PRINT_CHOICES,
+                        index=0, label_visibility='collapsed',
+                    )
+                    force = print_choice == PRINT_CHOICES[0]
+                    full_color_complexity_mode = print_choice == PRINT_CHOICES[1]
+                    descriptions = {
+                        PRINT_CHOICES[0]: 'Semua halaman masuk mesin BW dan dihitung dengan tarif hitam-putih.',
+                        PRINT_CHOICES[1]: 'Semua halaman masuk Xerox C70 dengan tarif jual warna. Area tercetak dihitung otomatis untuk HPP.',
+                        PRINT_CHOICES[2]: 'Halaman warna masuk Xerox C70; halaman lainnya masuk mesin BW.',
+                    }
+                    st.caption(descriptions[print_choice])
+                    if print_choice == PRINT_CHOICES[2]:
+                        split_method = draft_widget(st.radio, 'split_method', 'Tentukan halaman warna',
+                                                     options=SPLIT_CHOICES, horizontal=True)
+                        if split_method == SPLIT_CHOICES[0]:
+                            with st.expander('Sesuaikan deteksi'):
+                                st.caption('Ubah hanya jika hasil pemilahan belum sesuai. Pengaturan ini tidak mengubah pengukuran luas area nonputih.')
+                                sensitivity = draft_widget(st.slider, 'sensitivity', 'Batas Kontras Warna',
+                                                           min_value=5, max_value=50, value=25, step=5)
+                                pct = draft_widget(st.slider, 'pct', 'Batas Minimum Area Warna (%)',
+                                                   min_value=0.01, max_value=5.00, value=0.10, step=0.05)
+                        else:
+                            selection = draft_widget(st.text_area, 'selection', 'Nomor halaman yang dicetak berwarna',
+                                                       placeholder='Contoh: 1, 5, 10-15')
+                            st.caption('Nomor mengikuti urutan halaman PDF mulai dari 1. Kosongkan jika seluruh halaman dicetak BW.')
+                            with st.expander('Penomoran Romawi & pasangan duplex'):
+                                roman = draft_widget(st.number_input, 'roman', 'Jumlah halaman awal Romawi',
+                                                     min_value=0, value=0, step=1,
+                                                     help='Jika diisi 6, input 1 menunjuk halaman PDF ke-7. Gunakan i-vi untuk halaman awal.')
+                                pair = draft_widget(st.checkbox, 'pair', 'Sertakan pasangan halaman saat duplex', value=True)
+                                if not pair:
+                                    st.warning('Pasangan tidak disertakan. Atur ulang imposition/urutan sisi saat mencetak duplex agar halaman tidak tertukar.')
 
-                        full_color_complexity_mode = bool(full_color_complexity_mode and not force)
-                        sliders_disabled = bool(force)
-
-                        sc1, sc2 = st.columns(2)
-                        sensitivity = draft_widget(
-                            sc1.slider,
-                            'sensitivity',
-                            'Batas Kontras Warna',
-                            min_value=5,
-                            max_value=50,
-                            value=25,
-                            step=5,
-                            disabled=sliders_disabled,
-                        )
-                        pct = draft_widget(
-                            sc2.slider,
-                            'pct',
-                            'Batas Minimum Area Warna (%)',
-                            min_value=0.01,
-                            max_value=5.00,
-                            value=0.10,
-                            step=0.05,
-                            disabled=sliders_disabled,
-                        )
-                        run_analysis_clicked = st.button(
-                            'Jalankan Analisis PDF',
-                            type='primary',
-                            disabled=not uploaded,
-                            use_container_width=True,
-                        )
-                    elif method == 'Pilih halaman manual':
-                        roman = draft_widget(
-                            st.number_input,
-                            'roman',
-                            'Jumlah halaman preliminaries (Romawi)',
-                            min_value=0,
-                            value=0,
-                            step=1,
-                        )
-                        selection = draft_widget(
-                            st.text_area,
-                            'selection',
-                            'Daftar halaman warna',
-                            placeholder='Contoh: iii-v, 1, 5-9',
-                        )
                 else:
                     with st.container(key='accent_title'):
                         title = draft_widget(st.text_input, 'title', 'Judul buku', value='Karya Terhebat')
@@ -1446,14 +1432,14 @@ with col_main:
                     full_color_complexity_mode = draft_widget(
                         st.checkbox,
                         'manual_fc_complexity',
-                        'Cetak C70 — Gunakan rata-rata cakupan area nonputih',
+                        'Seluruh halaman dicetak di Xerox C70',
                         value=False,
                     )
                     if full_color_complexity_mode and (color + bw) > 0:
                         manual_toner_pct = draft_widget(
                             st.slider,
                             'manual_toner_pct',
-                            'Rata-rata cakupan area nonputih per halaman (%)',
+                            'Perkiraan area nonputih untuk HPP (%)',
                             min_value=0.0,
                             max_value=100.0,
                             value=35.0,
@@ -1513,10 +1499,13 @@ with col_main:
                             special_discount_pct = draft_widget(
                                 st.number_input, 'special_discount_pct', 'Diskon khusus harga per eks (%)',
                                 min_value=0, max_value=100, value=0,
-                                help='Harga per eks dibulatkan naik ke ribuan, lalu dipotong diskon khusus. Diskon ini menurunkan margin aktual. Mode C70 tidak memakai diskon oplah/finishing otomatis. Biaya penyesuaian berkas tidak ikut dipotong.',
+                                help='Harga mengikuti matriks tarif dan diskon oplah/finishing, dibulatkan naik ke ribuan, lalu dipotong diskon khusus. Biaya penyesuaian berkas tidak ikut dipotong.',
                             )
                         st.caption('Nilai 0% tidak mengubah harga. Hanya diskon khusus di atas 0% yang dicantumkan pada estimasi dan nota pelanggan.')
 
+                if method != 'Jumlah halaman saja':
+                    run_analysis_clicked = st.button('Hitung Harga Cetak', type='primary', disabled=not uploaded,
+                                                     use_container_width=True, key='calculate-pdf-job')
                 if uploaded:
                     data = uploaded[1]
                     try:
@@ -1524,53 +1513,25 @@ with col_main:
                         geometry_report = inspect_cached(data)
                         preflight_result = compare_pdf(geometry_report, target_mm, required_bleed)
                         st.caption(f'Total terdeteksi: **{total} halaman PDF**')
-                        if method == 'Analisis warna otomatis':
-                            file_hash = hashlib.sha256(data).hexdigest()
-
-                            if full_color_complexity_mode and not force:
-                                fc_sig = ('v3_nonwhite_150dpi', file_hash, total, sensitivity, pct)
-                                saved_fc = st.session_state.get('fc_toner_analysis')
-                                if run_analysis_clicked or not saved_fc or saved_fc[:len(fc_sig)] != fc_sig:
-                                    st.session_state['fc_toner_analysis'] = (
-                                        *fc_sig,
-                                        analyze_full_color_toner_pdf(data, total, sensitivity, pct),
-                                    )
-                                    saved_fc = st.session_state.get('fc_toner_analysis')
-                                colors, blacks, cb, bb, page_toner_pcts = saved_fc[len(fc_sig)]
-                            else:
-                                current_sig = ('nonwhite-v3:' + file_hash, mode, force, sensitivity, pct)
-                                saved = st.session_state.get('analysis')
-
-                                if run_analysis_clicked:
-                                    with st.spinner('Memindai spektrum halaman...'):
-                                        st.session_state['analysis'] = (
-                                            *current_sig,
-                                            process_and_split_pdf(data, force, sensitivity, pct, mode, total),
-                                        )
-                                    saved = st.session_state.get('analysis')
-
-                                if saved and saved[:5] == current_sig:
-                                    unpacked = saved[5]
-                                    colors, blacks, cb, bb, raw_color_pages = unpacked[:5]
-                                    page_toner_pcts = unpacked[5] if len(unpacked) > 5 else {}
-                                    if mode == 'Duplex (Bolak-balik)' and raw_color_pages and set(raw_color_pages) != set(colors):
-                                        st.success('🔄 Duplex aktif: halaman pasangan otomatis ikut dimasukkan ke hasil warna.')
-                                else:
-                                    st.info('Tekan tombol "Jalankan Analisis PDF" pada kartu Naskah & Halaman untuk menghitung halaman.')
-                                    colors, blacks, page_toner_pcts = [], [], {}
+                        signature = print_job_signature(data, print_choice, split_method, mode,
+                                                        sensitivity, pct, selection, roman, pair)
+                        saved = st.session_state.get('print_job')
+                        if run_analysis_clicked:
+                            with st.spinner('Menghitung halaman, cakupan HPP, dan menyiapkan PDF...'):
+                                job = analyze_print_job(data, signature)
+                            st.session_state['print_job'] = (signature, job)
+                        elif saved and saved[0] == signature:
+                            job = saved[1]
                         else:
-                            if roman > total:
-                                raise ValueError(f'Preliminaries ({roman}) melebihi total halaman ({total}).')
-                            pair = draft_widget(st.checkbox, 'pair', 'Otomatis sertakan pasangan lembar duplex', value=True, disabled=mode.startswith('Simplex'))
-                            colors, _, errors, _ = parse_page_input(selection, total, roman)
-                            if errors:
-                                st.error(' • '.join(errors))
-                                st.stop()
-                            if colors:
-                                if pair and mode.startswith('Duplex'):
-                                    colors = add_duplex_pairs(colors, total)
-                                colors, blacks, cb, bb = split_pdf_by_pages(data, tuple(colors), total)
-                        color, bw = len(colors), len(blacks)
+                            st.info('Klik Hitung Harga Cetak untuk melihat hasil sesuai pilihan ini.')
+                        if job:
+                            colors, blacks = job['colors'], job['blacks']
+                            cb, bb = job['color_pdf'], job['bw_pdf']
+                            page_toner_pcts = job['coverage']
+                            color, bw = len(colors), len(blacks)
+                            if job['added_pairs']:
+                                st.info(f'Duplex: {len(job["added_pairs"])} halaman pasangan ikut masuk mesin warna. '
+                                        'Jumlah dan harga di bawah sudah mengikuti penyesuaian ini.')
                     except (ValueError, RuntimeError) as e:
                         st.error(str(e))
                         st.stop()
@@ -1594,14 +1555,18 @@ with col_main:
                                            f'Setara {sum(page_toner_pcts.values()) / 100:.4f} halaman tercetak penuh. '
                                            'Warna, hitam, dan abu-abu dihitung sekali; termasuk bleed yang tercetak.')
                             if full_color_complexity_mode:
-                                st.caption('Daftar berikut menunjukkan jenis isi. Semua halaman tetap dicetak di C70 dan tersedia dalam satu PDF lengkap.')
-                            st.write('**Halaman Warna:**', ', '.join(map(str, colors)) or 'Tidak ada')
-                            st.write('**Halaman Hitam Putih:**', ', '.join(map(str, blacks)) or 'Tidak ada')
+                                st.caption('Semua halaman dicetak dan ditagihkan sebagai warna di C70. '
+                                           + (f'Deteksi isi: {len(job["detected_colors"])} halaman berwarna dan {total - len(job["detected_colors"])} halaman tanpa warna.' if job else ''))
+                            st.write('**Halaman ke mesin warna:**', ', '.join(map(str, colors)) or 'Tidak ada')
+                            st.write('**Halaman ke mesin BW:**', ', '.join(map(str, blacks)) or 'Tidak ada')
 
         with col_left:
             if preflight_result:
                 render_report(preflight_result, data, uploaded[0], print_size_label,
                               f'{method}:{hashlib.sha256(data).hexdigest()[:12]}')
+
+        if full_color_complexity_mode and method == 'Jumlah halaman saja':
+            color, bw = color + bw, 0
 
         with col_right:
             total_pages_count = color + bw
@@ -1634,7 +1599,7 @@ with col_main:
                 r = with_special_discount(r, special_discount_pct if total_pages_count else 0, qty, config['dp'])
                 r = with_adjustment(r, adjustment_fee if total_pages_count else 0, config['dp'])
                 if uploaded and total_pages_count == 0:
-                    st.info('Ukuran berkas sudah diperiksa. Jalankan analisis warna atau pilih halaman agar biaya dapat dihitung.')
+                    st.info('Ukuran berkas sudah diperiksa. Klik Hitung Harga Cetak untuk menghitung pilihan cetak saat ini.')
                 elif total_pages_count:
                     st.caption(f'Subtotal cetak {rp(r["subtotal"])} · penyesuaian sekali/order {rp(r["adjustment"])}')
                     st.caption(f'Harga kalkulasi {rp(r["unit_before_rounding"])}/eks → '
@@ -1665,21 +1630,14 @@ with col_main:
                     unsafe_allow_html=True,
                 )
 
-                if full_color_complexity_mode and total_pages_count > 0:
-                    st.caption('Harga jual C70 mengikuti HPP dan target margin admin. Diskon oplah dan finishing otomatis tidak diterapkan.')
-                    st.markdown(
-                        f'<div style="background: rgba(13, 122, 118, 0.10); border: 1px solid rgba(13, 122, 118, 0.25); '
-                        f'border-radius: 14px; padding: 0.75rem 0.95rem; margin-bottom: 0.85rem; font-size: 0.8rem; color: #0b5855; line-height: 1.55;">'
-                        f'🎨 <b>Harga C70 berbasis HPP:</b> Area nonputih <b>{r["avg_toner_pct"]}%</b>/hlm • '
-                        f'HPP <b>{rp(r["hpp_unit"])}/eks</b> • '
-                        f'Target margin <b>{r["target_margin_pct"]:g}%</b> dari harga jual • '
-                        f'Harga sebelum pembulatan <b>{rp(r["unit_before_rounding"])}/eks</b>'
-                        f'</div>',
-                        unsafe_allow_html=True,
-                    )
-                    if r['content_sales_factor'] != 1 or r['finishing_sales_factor'] != 1:
-                        st.caption(f'Pengali jual isi {r["content_sales_factor"]:g}× dan finishing {r["finishing_sales_factor"]:g}× '
-                                   'mengikuti pilihan simplex/hardcover. Margin aktual dapat lebih tinggi dari target.')
+                if total_pages_count > 0:
+                    if full_color_complexity_mode:
+                        st.success(f'Seluruh {total_pages_count} halaman dicetak di Xerox C70 · Harga jual {rp(r["unit"])}/eks')
+                        st.caption(f'Tarif jual warna {rp(r["color_rate"])}/halaman + finishing {rp(r["finishing"])} per eks, '
+                                   'setelah diskon otomatis dan sebelum pembulatan/diskon khusus. '
+                                   f'Area nonputih rata-rata {r["avg_toner_pct"]}% hanya dipakai menghitung HPP.')
+                    else:
+                        st.success(f'{color} halaman ke mesin warna · {bw} halaman ke mesin BW · Harga jual {rp(r["unit"])}/eks')
 
                 if total_pages_count > 0:
                     if cb or bb:
@@ -1693,7 +1651,8 @@ with col_main:
                         if bb:
                             with cp2:
                                 with st.container(key='dl_pdf_bw'):
-                                    st.download_button('PDF Hitam Putih', bb, f'{title}_BW.pdf', 'application/pdf', use_container_width=True)
+                                    st.download_button('PDF untuk mesin BW', bb, f'{title}_BW.pdf', 'application/pdf', use_container_width=True)
+                                    st.caption('Cetak file ini dengan mode BW/grayscale di driver mesin. PDF mempertahankan isi sumber.')
 
             svg_pie = icon_svg('<path d="M21.21 15.89A10 10 0 1 1 8 2.83"/><path d="M22 12A10 10 0 0 0 12 2v10z"/>', '#ffffff', 24)
             svg_tag = icon_svg('<line x1="12" y1="1" x2="12" y2="23"/><path d="M17 5H9.5a3.5 3.5 0 0 0 0 7h5a3.5 3.5 0 0 1 0 7H6"/>', '#ffffff', 24)
@@ -1711,7 +1670,8 @@ with col_main:
             if total_pages_count > 0:
                 with st.container(key='card_hpp'):
                     render_production(config, size, paper, qty, color, bw, r,
-                                      page_coverage=page_toner_pcts if full_color_complexity_mode else None)
+                                      page_coverage=page_toner_pcts if page_toner_pcts else None,
+                                      color_pages=None if full_color_complexity_mode else colors)
 
             if total_pages_count > 0:
                 with st.container(key='card_documents'):

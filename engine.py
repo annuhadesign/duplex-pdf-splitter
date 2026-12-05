@@ -10,6 +10,58 @@ PRICING_MATRIX = {
     'A4 (21 x 29.7 cm)': {'base_finishing_soft': 31000, 'HVS 70': {'warna': 1000, 'bw': 200}, 'BP 57': {'warna': 1100, 'bw': 250}},
 }
 
+PRINT_CHOICES = ('Semua hitam-putih', 'Semua berwarna — Xerox C70', 'Campuran warna & hitam-putih')
+SPLIT_CHOICES = ('Deteksi otomatis', 'Pilih halaman sendiri')
+
+
+def print_job_signature(data, choice, split_method, mode, sensitivity=25, min_pct=0.10,
+                        selection='', roman=0, pair=True):
+    """Hanya parameter yang relevan memengaruhi hasil; harga/kuantitas dihitung terpisah."""
+    import hashlib
+    if choice not in PRINT_CHOICES or split_method not in SPLIT_CHOICES:
+        raise ValueError('Pilihan cetak tidak dikenali.')
+    common = ('print-workflow-v1', hashlib.sha256(data).hexdigest(), choice)
+    if choice != PRINT_CHOICES[2]:
+        return common
+    if split_method == SPLIT_CHOICES[0]:
+        return common + (split_method, mode, sensitivity, min_pct)
+    return common + (split_method, mode, selection.strip(), roman, bool(pair))
+
+
+@st.cache_data(show_spinner=False)
+def analyze_print_job(data, signature):
+    """Penugasan mesin, PDF unduhan, dan cakupan HPP dari satu berkas."""
+    total = get_pdf_page_count(data)
+    choice = signature[2]
+    all_pages = list(range(1, total + 1))
+    if choice == PRINT_CHOICES[0]:
+        return dict(colors=[], blacks=all_pages, color_pdf=None, bw_pdf=data,
+                    coverage={}, selected_colors=[], detected_colors=[], added_pairs=[])
+    if choice == PRINT_CHOICES[1]:
+        detected, coverage = measure_printed_area(data, 25, 0.10)
+        return dict(colors=all_pages, blacks=[], color_pdf=data, bw_pdf=None,
+                    coverage=coverage, selected_colors=all_pages, detected_colors=detected, added_pairs=[])
+    split_method, mode = signature[3:5]
+    if split_method == SPLIT_CHOICES[0]:
+        sensitivity, min_pct = signature[5:7]
+        selected, coverage = measure_printed_area(data, sensitivity, min_pct)
+        detected = selected
+        pair = mode.startswith('Duplex')
+    else:
+        selection, roman, pair = signature[5:8]
+        if roman < 0 or roman > total:
+            raise ValueError('Jumlah halaman Romawi harus berada dalam jumlah halaman PDF.')
+        selected, _, errors, _ = parse_page_input(selection, total, roman)
+        if errors:
+            raise ValueError(' • '.join(errors))
+        detected, coverage = measure_printed_area(data, 25, 0.10)
+        pair = pair and mode.startswith('Duplex')
+    assigned = add_duplex_pairs(selected, total) if pair else selected
+    colors, blacks, cb, bb = split_pdf_by_pages(data, tuple(assigned), total)
+    return dict(colors=colors, blacks=blacks, color_pdf=cb, bw_pdf=bb, coverage=coverage,
+                selected_colors=selected, detected_colors=detected,
+                added_pairs=sorted(set(colors) - set(selected)))
+
 def format_rupiah(value):
     return f'Rp {int(round(value)):,}'.replace(',', '.')
 

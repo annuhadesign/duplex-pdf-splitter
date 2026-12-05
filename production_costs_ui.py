@@ -9,17 +9,8 @@ from production_costs import (PAPERS, PAPER_COSTS, get_costs,
 def edit_costs(config, version):
     costs = get_costs(config)
     st.subheader('3. Matriks HPP Produksi')
-    costs['c70_margin_pct'] = st.number_input(
-        'Target margin laba harga jual C70 (%)', min_value=0.0, max_value=99.0,
-        value=float(costs['c70_margin_pct']), step=1.0, key=f'c70-margin:{version}',
-        help='Margin terhadap harga jual: (harga jual − HPP) / harga jual × 100%. '
-             'Contoh: HPP Rp10.000 dan margin 30% menghasilkan Rp14.285,71 sebelum pembulatan.',
-    )
-    st.caption('Harga C70 duplex soft cover = HPP ÷ (1 − margin/100), lalu dibulatkan naik ke ribuan. '
-               'HPP sudah mencakup kertas, toner, finishing, dan operasional. '
-               'Pengali jual simplex berlaku pada isi; pengali hardcover pada finishing. '
-               'Mode C70 tidak memakai diskon oplah/finishing otomatis. Diskon khusus menurunkan margin aktual. '
-               'Perubahan diterapkan setelah tombol Simpan & Terapkan ditekan.')
+    st.caption('Harga jual mengikuti matriks tarif per halaman dan finishing. Cakupan hanya mengubah HPP toner. '
+               'Laba dan margin dihitung dari harga jual setelah diskon dikurangi HPP; tidak ada input target margin.')
     st.caption('Biaya internal per halaman. B5 ISO dan B5 JIS memakai tarif B5 yang sama. '
                'HPP tidak mengikuti diskon atau pengali tarif jual.')
     rows = []
@@ -66,24 +57,25 @@ def edit_costs(config, version):
     return costs
 
 
-def render_production(config, size, paper, qty, color, bw, result, *, show_title=True, page_coverage=None):
+def render_production(config, size, paper, qty, color, bw, result, *, show_title=True, page_coverage=None, color_pages=None):
     if show_title:
         st.subheader('HPP & Laba Cetak')
     st.caption(f'Rincian biaya produksi · {size} · {paper} · {qty:,} eks'.replace(',', '.'))
     if page_coverage is not None:
-        st.caption('Seluruh halaman dicetak di C70. Toner dihitung dari luas area nonputih, termasuk warna, hitam, dan abu-abu; setiap area dihitung sekali.')
+        st.caption('Toner halaman C70 dihitung dari luas area nonputih, termasuk warna, hitam, dan abu-abu; setiap area dihitung sekali. '
+                   'Halaman mesin BW memakai tarif toner BW tetap. Harga jual tidak dipengaruhi cakupan.')
     else:
         st.caption('Pendapatan memakai subtotal cetak setelah diskon. HPP memakai tarif tetap per halaman cetak akhir.')
     try:
         hpp = calculate_production(config, size, paper, qty, color, bw,
-                                   result.get('subtotal', result['total']), page_coverage=page_coverage)
+                                   result.get('subtotal', result['total']), page_coverage=page_coverage, color_pages=color_pages)
     except ValueError as exc:
         st.error(f'HPP belum dapat dihitung: {exc}')
         return
 
     if page_coverage is not None and hpp['coverage_rate'] is not None:
         rate_text = f"{hpp['coverage_rate']:,.2f}".replace(',', '_').replace('.', ',').replace('_', '.')
-        st.caption(f"Jumlah cakupan {hpp['coverage_sum']:.4f}% = {hpp['coverage_equivalent']:.4f} halaman penuh. "
+        st.caption(f"Cakupan {hpp['c70_pages']} halaman C70: {hpp['coverage_sum']:.4f}% = {hpp['coverage_equivalent']:.4f} halaman penuh. "
                    f"Toner/eks = Rp {rate_text} × {hpp['coverage_equivalent']:.4f}; rata-rata {hpp['coverage_avg']:.2f}%. "
                    'Perhitungan menggunakan nilai presisi, pembulatan hanya pada tampilan.')
 
@@ -108,11 +100,6 @@ def render_production(config, size, paper, qty, color, bw, result, *, show_title
     else:
         margin = f"{hpp['margin_pct']:.2f}%" if hpp['margin_pct'] is not None else 'Tidak terdefinisi (pendapatan Rp0)'
         st.markdown(f'**Margin laba cetak: {margin}**')
-        if result.get('pricing_method') == 'hpp_margin_c70':
-            st.caption(f'Target margin admin {result["target_margin_pct"]:g}%; margin aktual di atas memakai '
-                       'harga setelah pembulatan dan diskon khusus, tanpa ongkir/biaya lain-lain.')
-            if hpp['margin_pct'] is not None and hpp['margin_pct'] + 1e-8 < result['target_margin_pct']:
-                st.warning('Margin aktual di bawah target admin setelah diskon khusus.')
         if hpp['profit_total'] < 0:
             st.error(f'Harga jual di bawah HPP. Rugi cetak {rp(-hpp["profit_total"])} untuk pesanan ini.')
         elif hpp['profit_total'] == 0:
@@ -135,7 +122,7 @@ def render_simulation(draft, calculate):
     mode = a.selectbox('Mode simulasi', ['Duplex (Bolak-balik)', 'Simplex (Satu Sisi)'], key='hpp-sim-mode')
     binding = b.selectbox('Jilid simulasi', ['Soft Cover', 'Hard Cover'], key='hpp-sim-binding')
     qty = st.number_input('Jumlah eks simulasi', min_value=1, value=10, key='hpp-sim-qty')
-    use_c70 = st.checkbox('Simulasi harga C70 berdasarkan HPP + margin', value=True, key='hpp-sim-c70')
+    use_c70 = st.checkbox('Seluruh halaman simulasi dicetak di C70', value=True, key='hpp-sim-c70')
     coverage = None
     if use_c70:
         average = st.number_input('Rata-rata area nonputih simulasi (%)', min_value=0.0, max_value=100.0,
@@ -152,13 +139,10 @@ def render_simulation(draft, calculate):
     st.caption(f'Harga kalkulasi {rp(result["unit_before_rounding"])}/eks → '
                f'pembulatan ke atas ke ribuan {rp(result["unit_before_special"])}/eks · '
                f'harga setelah diskon khusus {rp(result["unit"])}/eks.')
-    if use_c70:
-        st.caption(f'Target margin C70 {result["target_margin_pct"]:g}%. '
-                   'Simulasi memakai rata-rata area di atas; analisis PDF memakai cakupan tiap halaman.')
-    else:
-        st.caption(f'Diskon isi {result["discount"]}% · diskon finishing jual {result["finishing_discount"]}%. '
-                   'Simulasi memakai matriks tarif jual tetap.')
-    render_production(draft, size, paper, qty, color, bw, result, show_title=False, page_coverage=coverage)
+    st.caption(f'Diskon isi {result["discount"]}% · diskon finishing jual {result["finishing_discount"]}%. '
+               'Harga jual memakai matriks tarif; cakupan area hanya untuk HPP.')
+    render_production(draft, size, paper, qty, color + bw if use_c70 else color, 0 if use_c70 else bw,
+                      result, show_title=False, page_coverage=coverage)
 
 
 
