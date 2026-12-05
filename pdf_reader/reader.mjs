@@ -114,7 +114,6 @@ let zoomMode='page-fit', fitRevision=0, settingFit=false, wheelTime=0;
 function allowedPages(){return filterMode==='all'?null:filteredPages;}
 function groupStart(n){
  if(viewer.spreadMode===2)return n===1?1:n-n%2;
- if(viewer.spreadMode===1)return n%2?n:n-1;
  return n;
 }
 function groupPages(n){
@@ -128,12 +127,14 @@ function starts(){
 }
 function previewStatus(){
  if(!documentPDF)return;
- const detail=filterMode==='all'?'PDF lengkap':`${filterMode==='color'?'Halaman warna':'Halaman hitam putih'} · ${filteredPages.length} halaman termasuk pasangan yang tersedia`;
+ const detail=filterMode==='all'?'PDF lengkap':`${filterMode==='color'?'Halaman warna':'Halaman hitam putih'} · ${filteredPages.length} halaman pratinjau · posisi mengikuti buku asli`;
  status(`${documentPDF.numPages} halaman PDF asli · ${detail} · Tampilan tidak mengubah file atau harga.`);
 }
 function navigation(){
  if(!documentPDF)return;
- el('pageNumber').value=viewer.currentPageNumber;
+ const allowed=allowedPages(), current=viewer.currentPageNumber;
+ el('pageNumber').value=allowed&&!allowed.includes(current)
+   ? (groupPages(current).find(n=>allowed.includes(n))||current) : current;
  const list=starts(), index=list.indexOf(groupStart(viewer.currentPageNumber));
  el('prev').disabled=index<=0;el('next').disabled=index<0||index>=list.length-1;
 }
@@ -169,18 +170,27 @@ function step(direction){
  go(list[Math.max(0,Math.min(list.length-1,i+direction))]);
 }
 el('prev').onclick=()=>step(-1);el('next').onclick=()=>step(1);
+function maskPages(){
+ const allowed=allowedPages();
+ document.querySelectorAll('#viewer .page').forEach(page=>{
+  const excluded=!!allowed&&!allowed.includes(Number(page.dataset.pageNumber));
+  page.classList.toggle('preview-excluded',excluded);
+  page.inert=excluded;
+  if(excluded)page.setAttribute('aria-hidden','true');else page.removeAttribute('aria-hidden');
+ });
+}
 function bookSlots(){
+ maskPages();
  if(viewer.spreadMode!==2)return;
  document.querySelectorAll('#viewer .spread').forEach(spread=>{
   const page=spread.querySelector('.page');if(page)spread.style.setProperty('--page-slot',`${page.getBoundingClientRect().width}px`);
  });
 }
 let bookFrame=0;
-function scheduleBookSlots(){cancelAnimationFrame(bookFrame);bookFrame=requestAnimationFrame(bookSlots);}
+function scheduleBookSlots(){maskPages();cancelAnimationFrame(bookFrame);bookFrame=requestAnimationFrame(bookSlots);}
 new MutationObserver(scheduleBookSlots).observe(el('viewer'),{childList:true,subtree:true});
 function spreadStyle(){
  el('viewer').classList.toggle('book-spreads',viewer.spreadMode===2);
- el('viewer').classList.toggle('duplex-spreads',viewer.spreadMode===1);
 }
 function updateFilterArgs(args){
  filterArgs=args;
@@ -188,7 +198,7 @@ function updateFilterArgs(args){
  el('previewFilters').hidden=!available;
  el('filterColor').disabled=!available||!args.color_pages.length;
  el('filterBW').disabled=!available||!args.bw_pages.length;
- el('filterNote').textContent=args.duplex?'Termasuk sisi sebaliknya · nomor PDF asli':'Nomor PDF asli · cetak satu sisi';
+ el('filterNote').textContent=args.duplex?'Ganjil kanan · genap kiri · termasuk sisi sebaliknya':'Ganjil kanan · genap kiri · cetak satu sisi';
  const signature=JSON.stringify([args.color_pages,args.bw_pages,args.duplex]);
  if(signature!==selectionSignature){selectionSignature=signature;if(initialized)applyFilter(filterMode);}
 }
@@ -206,10 +216,10 @@ function applyFilter(mode){
  el('filterColor').setAttribute('aria-pressed',String(mode==='color'));
  el('filterBW').setAttribute('aria-pressed',String(mode==='bw'));
  viewer.scrollMode=3;el('scrollMode').value='3';
- viewer.spreadMode=mode==='all'?2:(filterArgs.duplex?1:0);el('spreadMode').value=String(viewer.spreadMode);
+ viewer.spreadMode=2;el('spreadMode').value=String(viewer.spreadMode);
  el('scrollMode').disabled=mode!=='all';el('spreadMode').disabled=mode!=='all';
  spreadStyle();zoomMode='page-fit';syncDropdowns();lockFit();
- go(mode==='all'?viewer.currentPageNumber:filteredPages[0]);previewStatus();resize();
+ go(mode==='all'?viewer.currentPageNumber:filteredPages[0]);maskPages();previewStatus();resize();
 }
 el('filterAll').onclick=()=>applyFilter('all');el('filterColor').onclick=()=>applyFilter('color');el('filterBW').onclick=()=>applyFilter('bw');
 el('spreadMode').onchange=()=>{
@@ -266,7 +276,8 @@ bus.on('pagesinit',()=>{
 });
 bus.on('pagechanging',()=>{
  const allowed=allowedPages();
- if(allowed&&!allowed.includes(viewer.currentPageNumber)){go(viewer.currentPageNumber);return;}
+ if(allowed&&!groupPages(viewer.currentPageNumber).some(n=>allowed.includes(n))){go(viewer.currentPageNumber);return;}
+ maskPages();
  navigation();scheduleBookSlots();if(viewer.scrollMode===3)fitScreen();
 });
 bus.on('scalechanging',({scale,presetValue})=>{

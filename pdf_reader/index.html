@@ -45,8 +45,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid 
 #viewerContainer.fit-locked{overflow:hidden;touch-action:pan-x}
 #previewFilters button[aria-pressed="true"]{background:#087e77;color:white;border-color:#087e77}
 #filterNote{font-size:12px;color:#486961}
-.pdfViewer.duplex-spreads .spread{display:flex;justify-content:center;gap:8px;align-items:flex-start}
-.pdfViewer.duplex-spreads .spread>.page{margin:8px 0!important}
+.pdfViewer .preview-excluded,.pdfViewer .preview-excluded *{visibility:hidden!important;pointer-events:none!important}
 [hidden]{display:none!important}
 @media(max-width:520px){.toolbar{gap:6px;padding:8px}.file{flex-basis:100%}#stage{height:440px}#searchInput{width:140px}.search{flex-wrap:wrap}.reader.expanded #stage{height:700px}}
 </style>
@@ -66,7 +65,7 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid 
    <select id="zoom" aria-label="Zoom PDF" disabled><option value="page-fit">Pas layar</option><option value="page-width">Pas lebar</option><option value="0.5">50%</option><option value="0.75">75%</option><option value="1">100%</option><option value="1.25">125%</option><option value="1.5">150%</option><option value="2">200%</option><option value="3">300%</option><option value="custom" hidden>Kustom</option></select>
    <button id="zoomIn" aria-label="Perbesar PDF" disabled>+</button><button id="rotate" disabled title="Putar tampilan 90°, tanpa mengubah PDF asli">Putar ↻</button></div>
   <select id="scrollMode" aria-label="Mode tampilan PDF" disabled><option value="0">Gulir berkelanjutan</option><option value="3">Tanpa gulir</option></select>
-  <select id="spreadMode" aria-label="Susunan halaman PDF" disabled><option value="0">1 halaman</option><option value="2">2 halaman · hlm 1 kanan</option><option value="1" hidden>2 sisi · pasangan duplex</option></select>
+  <select id="spreadMode" aria-label="Susunan halaman PDF" disabled><option value="0">1 halaman</option><option value="2">2 halaman · hlm 1 kanan</option></select>
  </div>
  <div class="toolbar" id="previewFilters" role="group" aria-label="Pratinjau pilihan cetak" hidden>
   <button id="filterAll" aria-pressed="true">Semua halaman</button>
