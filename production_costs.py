@@ -1,4 +1,4 @@
-"""HPP produksi internal. Tarif jual dan diskon tetap milik settings.py."""
+"""HPP produksi dan harga jual mode cakupan C70 berdasarkan margin."""
 from copy import deepcopy
 from math import isfinite
 from numbers import Real
@@ -15,6 +15,7 @@ PAPER_COSTS = {
 DEFAULT_COSTS = {
     'schema_version': 2,
     'finishing': 6000,
+    'c70_margin_pct': 30.0,
     'rates': {
         size: {
             paper: {'paper': prices[i], 'bw_toner': 25,
@@ -34,6 +35,7 @@ def get_costs(config):
     tarif yang disengaja di versi berikutnya tetap dianggap belum lengkap.
     """
     costs = deepcopy(config.get(COST_KEY, DEFAULT_COSTS))
+    costs.setdefault('c70_margin_pct', 30.0)
     if costs.get('schema_version', 1) < 2:
         for size in PAPER_COSTS:
             rate = costs.get('rates', {}).get(size, {}).get('HVS 70')
@@ -62,6 +64,10 @@ def _amount(value, label, optional=False):
 
 def validate_costs(costs):
     try:
+        margin = costs.get('c70_margin_pct', 30.0)
+        if (isinstance(margin, bool) or not isinstance(margin, Real)
+                or not isfinite(margin) or not 0 <= margin < 100):
+            raise ValueError('Margin jual C70 harus angka minimal 0% dan kurang dari 100%.')
         _amount(costs['finishing'], 'HPP finishing')
         for size in PAPER_COSTS:
             for paper in PAPERS:
@@ -75,6 +81,53 @@ def validate_costs(costs):
                     raise ValueError('Tarif toner cakupan 100% harus angka minimal 0.')
     except (KeyError, TypeError) as exc:
         raise ValueError('Struktur tabel HPP belum lengkap.') from exc
+
+
+def calculate_c70_price(config, size, paper, mode, binding, qty, color, bw, page_coverage):
+    """Harga sebelum pembulatan/diskon khusus; seluruh halaman dicetak C70.
+
+    Duplex soft cover = HPP / (1 - margin). Pengali jual simplex berlaku
+    pada komponen isi; pengali hardcover pada finishing. Keduanya tetap
+    terpisah dari HPP. Diskon oplah/matriks jual lama tidak diterapkan.
+    """
+    from decimal import Decimal
+    if page_coverage is None:
+        raise ValueError('Jalankan analisis PDF atau isi cakupan manual sebelum menghitung harga C70.')
+    hpp = calculate_production(config, size, paper, qty, color, bw, 0,
+                               page_coverage=page_coverage)
+    if not hpp['complete']:
+        raise ValueError('HPP C70 belum lengkap: ' + '; '.join(hpp['missing']))
+    costs = get_costs(config)
+    margin = Decimal(str(costs['c70_margin_pct']))
+    divisor = 1 - margin / 100
+    content_factor = config['simplex'] if mode == 'Simplex (Satu Sisi)' else 1
+    finish_factor = config['hardcover'] if binding == 'Hard Cover' else 1
+    for factor in (content_factor, finish_factor):
+        if (isinstance(factor, bool) or not isinstance(factor, Real)
+                or not isfinite(factor) or factor <= 0):
+            raise ValueError('Pengali jual simplex/hardcover harus angka positif.')
+    rate = costs['rates'][size_family(size)][paper]
+    pages = color + bw
+    area = sum((Decimal(str(v)) for v in page_coverage.values()), Decimal(0)) / 100
+    content_cost = Decimal(str(rate['paper'])) * pages + Decimal(str(rate['coverage_toner_100'])) * area
+    finish_cost = Decimal(str(costs['finishing'])) if pages else Decimal(0)
+    content_price = content_cost * Decimal(str(content_factor)) / divisor
+    finishing_price = finish_cost * Decimal(str(finish_factor)) / divisor
+    unit = content_price + finishing_price
+    total = unit * qty
+    return dict(
+        unit=float(unit), total=float(total), dp=int(total * Decimal(str(config['dp'])) / 100),
+        discount=0, finishing_discount=0, finishing=float(finishing_price),
+        color_rate=float((Decimal(str(rate['paper'])) + Decimal(str(rate['coverage_toner_100'])))
+                         * Decimal(str(content_factor)) / divisor),
+        bw_rate=float(Decimal(str(rate['paper'])) * Decimal(str(content_factor)) / divisor),
+        full=float(total), avg_toner_pct=round(hpp['coverage_avg'], 2),
+        toner_savings_unit=0, toner_savings_total=0,
+        avg_page_rate=float(content_price / pages) if pages else 0,
+        pricing_method='hpp_margin_c70', target_margin_pct=float(margin),
+        hpp_unit=hpp['unit_cost'], content_sales_factor=content_factor,
+        finishing_sales_factor=finish_factor,
+    )
 
 
 def calculate_production(config, size, paper, qty, color, bw, sales_total, *, page_coverage=None):

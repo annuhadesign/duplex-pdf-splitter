@@ -26,7 +26,7 @@ from preflight_ui import (
 from print_documents import (build_documents, safe_filename, with_adjustment, with_special_discount,
                              invoice_totals, SHIPPING_VENDORS, PAYMENT_SCHEMES)
 from text_export import render_text_export
-from production_costs import COST_KEY
+from production_costs import COST_KEY, calculate_c70_price
 from production_costs_ui import edit_costs, render_production, render_simulation
 
 BRAND_ASSETS = Path(__file__).resolve().parent / 'assets'
@@ -101,51 +101,13 @@ def calculate_with_toner_complexity(
     full_color_complexity_mode=False,
     page_toner_pcts=None,
 ):
+    if full_color_complexity_mode:
+        return calculate_c70_price(d, size, paper, mode, binding, qty, color, bw, page_toner_pcts)
     base_res = calculate(d, size, paper, mode, binding, qty, color, bw, override)
     base_res.setdefault('avg_toner_pct', 0.0)
     base_res.setdefault('toner_savings_unit', 0)
     base_res.setdefault('toner_savings_total', 0)
     base_res.setdefault('avg_page_rate', base_res.get('color_rate', 0))
-
-    total_pages = color + bw
-    if not full_color_complexity_mode or not page_toner_pcts or total_pages <= 0:
-        return base_res
-
-    cr = base_res['color_rate']
-    br = base_res['bw_rate']
-    f = base_res['finishing']
-
-    toner_margin_100 = max(0, cr - br)
-    total_content_cost = 0.0
-    toner_sum = 0.0
-
-    for pno in range(1, total_pages + 1):
-        pct = float(page_toner_pcts.get(pno, 0.0))
-        pct = max(0.0, min(100.0, pct))
-        toner_sum += pct
-        page_cost = br + (pct / 100.0) * toner_margin_100
-        total_content_cost += page_cost
-
-    content_cost_per_book = int(round(total_content_cost))
-    avg_toner_pct = round(toner_sum / total_pages, 2)
-    avg_page_rate = int(round(content_cost_per_book / total_pages))
-
-    full_block_content_per_book = total_pages * cr
-    toner_savings_unit = max(0, full_block_content_per_book - content_cost_per_book)
-
-    unit = content_cost_per_book + f
-    total_cost = unit * qty
-    dp_cost = int(total_cost * d['dp'] / 100)
-
-    base_res.update(
-        unit=unit,
-        total=total_cost,
-        dp=dp_cost,
-        avg_toner_pct=avg_toner_pct,
-        toner_savings_unit=toner_savings_unit,
-        toner_savings_total=toner_savings_unit * qty,
-        avg_page_rate=avg_page_rate,
-    )
     return base_res
 
 
@@ -1334,7 +1296,7 @@ with col_main:
                     old = with_special_discount(old, 0, 10, config['dp'])
                     new = with_special_discount(new, 0, 10, draft['dp'])
                     st.metric(f'Simulasi 10 Eks ({sim_size.split()[0]} HVS 70, 100 BW)', rp(new['total']), rp(new['total'] - old['total']))
-                    render_simulation(draft, calculate)
+                    render_simulation(draft, calculate_with_toner_complexity)
                     reason = st.text_input('Catatan alasan perubahan tarif')
                     if st.button('Simpan & Terapkan Perubahan Tarif', type='primary', disabled=not reason.strip(), use_container_width=True):
                         save(draft, version, reason.strip())
@@ -1426,7 +1388,7 @@ with col_main:
                             help=(
                                 'Seluruh halaman dicetak di C70. Deteksi warna/BW tetap berjalan. '
                                 'Cakupan menghitung warna, hitam, dan abu-abu terhadap luas seluruh halaman PDF. '
-                                'Harga jual tetap memakai matriks tarif dan finishing yang diatur admin.'
+                                'Harga jual mengikuti HPP dan margin C70 yang diatur admin.'
                             ),
                         )
 
@@ -1551,7 +1513,7 @@ with col_main:
                             special_discount_pct = draft_widget(
                                 st.number_input, 'special_discount_pct', 'Diskon khusus harga per eks (%)',
                                 min_value=0, max_value=100, value=0,
-                                help='Harga lengkap per eks (isi + finishing) setelah diskon otomatis dibulatkan naik ke ribuan, lalu dipotong diskon khusus. Biaya penyesuaian berkas tidak ikut dipotong.',
+                                help='Harga per eks dibulatkan naik ke ribuan, lalu dipotong diskon khusus. Diskon ini menurunkan margin aktual. Mode C70 tidak memakai diskon oplah/finishing otomatis. Biaya penyesuaian berkas tidak ikut dipotong.',
                             )
                         st.caption('Nilai 0% tidak mengubah harga. Hanya diskon khusus di atas 0% yang dicantumkan pada estimasi dan nota pelanggan.')
 
@@ -1647,23 +1609,27 @@ with col_main:
             bw_ratio_pct = 100 - color_ratio_pct if total_pages_count > 0 else 100
 
             with st.container(key='card_total'):
-                r = calculate_with_toner_complexity(
-                    config,
-                    size,
-                    paper,
-                    mode,
-                    binding,
-                    qty,
-                    color,
-                    bw,
-                    override=None,
-                    full_color_complexity_mode=full_color_complexity_mode,
-                    page_toner_pcts=page_toner_pcts,
-                ) if total_pages_count > 0 else {
-                    'unit': 0, 'total': 0, 'dp': 0, 'discount': 0, 'finishing_discount': 0,
-                    'finishing': 0, 'color_rate': 0, 'bw_rate': 0, 'full': 0,
-                    'avg_toner_pct': 0.0, 'toner_savings_total': 0, 'toner_savings_unit': 0, 'avg_page_rate': 0,
-                }
+                try:
+                    r = calculate_with_toner_complexity(
+                        config,
+                        size,
+                        paper,
+                        mode,
+                        binding,
+                        qty,
+                        color,
+                        bw,
+                        override=None,
+                        full_color_complexity_mode=full_color_complexity_mode,
+                        page_toner_pcts=page_toner_pcts,
+                    ) if total_pages_count > 0 else {
+                        'unit': 0, 'total': 0, 'dp': 0, 'discount': 0, 'finishing_discount': 0,
+                        'finishing': 0, 'color_rate': 0, 'bw_rate': 0, 'full': 0,
+                        'avg_toner_pct': 0.0, 'toner_savings_total': 0, 'toner_savings_unit': 0, 'avg_page_rate': 0,
+                    }
+                except (ValueError, KeyError, TypeError) as exc:
+                    st.error(f'Harga belum dapat dihitung: {exc}')
+                    st.stop()
 
                 r = with_special_discount(r, special_discount_pct if total_pages_count else 0, qty, config['dp'])
                 r = with_adjustment(r, adjustment_fee if total_pages_count else 0, config['dp'])
@@ -1700,16 +1666,20 @@ with col_main:
                 )
 
                 if full_color_complexity_mode and total_pages_count > 0:
-                    st.caption('Tarif jual isi berikut memakai matriks harga admin dan cakupan nonputih. Ini bukan biaya toner; HPP C70 ditampilkan terpisah di bawah.')
+                    st.caption('Harga jual C70 mengikuti HPP dan target margin admin. Diskon oplah dan finishing otomatis tidak diterapkan.')
                     st.markdown(
                         f'<div style="background: rgba(13, 122, 118, 0.10); border: 1px solid rgba(13, 122, 118, 0.25); '
                         f'border-radius: 14px; padding: 0.75rem 0.95rem; margin-bottom: 0.85rem; font-size: 0.8rem; color: #0b5855; line-height: 1.55;">'
-                        f'🎨 <b>Mode Cakupan C70:</b> Rata-rata area nonputih <b>{r["avg_toner_pct"]}%</b>/hlm • '
-                        f'Tarif jual efektif <b>{rp(r["avg_page_rate"])}/hlm</b> (dari tarif jual cakupan 100% {rp(r["color_rate"])}/hlm) • '
-                        f'Selisih tarif jual <b>{rp(r["toner_savings_unit"])}/eks</b> (Total hemat <b>{rp(r["toner_savings_total"])}</b>)'
+                        f'🎨 <b>Harga C70 berbasis HPP:</b> Area nonputih <b>{r["avg_toner_pct"]}%</b>/hlm • '
+                        f'HPP <b>{rp(r["hpp_unit"])}/eks</b> • '
+                        f'Target margin <b>{r["target_margin_pct"]:g}%</b> dari harga jual • '
+                        f'Harga sebelum pembulatan <b>{rp(r["unit_before_rounding"])}/eks</b>'
                         f'</div>',
                         unsafe_allow_html=True,
                     )
+                    if r['content_sales_factor'] != 1 or r['finishing_sales_factor'] != 1:
+                        st.caption(f'Pengali jual isi {r["content_sales_factor"]:g}× dan finishing {r["finishing_sales_factor"]:g}× '
+                                   'mengikuti pilihan simplex/hardcover. Margin aktual dapat lebih tinggi dari target.')
 
                 if total_pages_count > 0:
                     if cb or bb:
