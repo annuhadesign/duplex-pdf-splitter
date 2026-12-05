@@ -921,6 +921,7 @@ div[data-baseweb="input"]:focus-within, div[data-baseweb="select"] > div:focus-w
 /* Quote and session action form a single footer in the fixed desktop sidebar. */
 .st-key-canvas_main [role=tab][aria-selected=true] { color: #0d7a76 !important; }
 .st-key-canvas_main [data-baseweb=tab-highlight] { background-color: #0d7a76 !important; }
+iframe[title="pdf_reader.litnus_pdf_reader"] {border:0!important;border-radius:16px!important;clip-path:inset(0 round 16px);background:#f4faf8!important;color-scheme:light;display:block;}
 .st-key-nav_quote { width: 100%; margin-bottom: 0.65rem; }
 .st-key-nav_quote iframe { display: block; width: 100% !important; border: 0; }
 .st-key-nav_session { gap: 0.6rem !important; }
@@ -1669,7 +1670,7 @@ with col_main:
             if total_pages_count > 0:
                 with document_tab, st.container(key='card_documents'):
                     st.subheader('Estimasi & nota')
-                    doc_form, doc_preview = st.tabs(['Data pemesan & pembayaran', 'Pratinjau & salin'])
+                    doc_form, doc_preview, doc_visual = st.tabs(['Data pemesan & pembayaran', 'Pratinjau & salin', 'Nota HTML & gambar'])
                     with doc_form:
                         customer_col, service_col = st.columns(2)
                         customer = draft_widget(customer_col.text_input, 'customer', 'Nama pemesan', value='', placeholder='Nama pelanggan / instansi')
@@ -1738,6 +1739,11 @@ with col_main:
                             f'{"Nota" if is_invoice else "Estimasi"}_{safe_filename(title)}.txt',
                             'text/plain; charset=utf-8', key=f'download-document:{method}', use_container_width=True,
                         )
+
+                    with doc_visual:
+                        from invoice_export import render_invoice_export
+                        render_invoice_export(invoice, uploaded[0] if uploaded else title,
+                                              customer, key=f'invoice-visual:{method}')
 
             invoice_total_label = 'TOTAL TAGIHAN' if bill['shipping_known'] else 'TOTAL SEMENTARA'
             invoice_payment_label = f'DP MIN. ({config["dp"]}%)' if payment_scheme == PAYMENT_SCHEMES[0] else 'KURANG BAYAR'

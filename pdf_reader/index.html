@@ -4,12 +4,22 @@
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <link rel="stylesheet" href="./vendor/web/pdf_viewer.css">
 <style>
-*{box-sizing:border-box}html,body{margin:0;background:transparent;font:13px/1.5 system-ui,sans-serif;color:#173e3a}
-.reader{border:1px solid #a8c9c4;border-radius:14px;overflow:hidden;background:#f4faf8}
+*{box-sizing:border-box}html,body{margin:0;background:#f4faf8!important;color-scheme:only light!important;overflow:hidden;font:13px/1.5 system-ui,sans-serif;color:#173e3a}
+.reader{border:1px solid #a8c9c4;border-radius:16px;overflow:hidden;isolation:isolate;background:#f4faf8}
 .toolbar{padding:9px 10px;display:flex;align-items:center;gap:7px;flex-wrap:wrap;border-bottom:1px solid #c5d9d4}
 .group{display:flex;align-items:center;gap:5px;max-width:100%}.file{flex:1;min-width:100px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-weight:600}
 button,select,input{font:inherit;color:#164d47;background:white;border:1px solid #adc8c3;border-radius:7px;min-height:36px;padding:5px 8px;max-width:100%}
-button{cursor:pointer;font-weight:600}button:hover{background:#e4f3ef}button:disabled{opacity:.4;cursor:default}
+button{cursor:pointer;font-weight:600}button:hover{background:#e4f3ef}button:disabled{opacity:.55;cursor:default}
+button svg{width:24px;height:24px;display:block;stroke:currentColor;stroke-width:3;stroke-linecap:round;stroke-linejoin:round;fill:none;pointer-events:none}
+#prev,#next{width:44px;height:44px;display:grid;place-items:center;background:#087e77;color:white;border-color:#087e77;padding:8px}
+#prev:disabled,#next:disabled{background:#e2eeeb;color:#718b86;border-color:#c3d5d0;opacity:1}
+#zoomIn,#zoomOut{font-size:22px;font-weight:700;min-width:38px}
+#findPrev,#findNext{min-width:38px}
+.pdfViewer.book-spreads .spread{display:grid;grid-template-columns:repeat(2,max-content);justify-content:center;align-items:start;gap:8px;width:max-content;min-width:100%;margin:0}
+.pdfViewer.book-spreads .spread:has(>.page:only-child){grid-template-columns:repeat(2,var(--page-slot,250px))}
+.pdfViewer.book-spreads .spread>.page{margin:8px 0!important}
+.pdfViewer.book-spreads .spread>.page[data-page-number="1"]{grid-column:2}
+
 button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #b78c26;outline-offset:1px}
 #pageNumber{width:62px}#zoom{width:132px}#searchInput{width:180px;min-width:90px}#findStatus{font-size:12px;min-width:90px}
 #stage{height:530px;position:relative;background:#dfe8e6}
@@ -29,17 +39,18 @@ button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid 
   <button id="download" disabled>Unduh PDF asli</button>
  </div>
  <div class="toolbar" aria-label="Navigasi PDF">
-  <div class="group"><button id="prev" aria-label="Halaman sebelumnya" disabled>←</button>
+  <div class="group"><button id="prev" aria-label="Halaman sebelumnya" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M15 5 8 12 15 19"/></svg></button>
    <label for="pageNumber">Hlm</label><input id="pageNumber" type="number" value="1" min="1" disabled aria-label="Nomor halaman PDF">
-   <span id="pageCount">/ —</span><button id="next" aria-label="Halaman berikutnya" disabled>→</button></div>
+   <span id="pageCount">/ —</span><button id="next" aria-label="Halaman berikutnya" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 5 16 12 9 19"/></svg></button></div>
   <div class="group"><button id="zoomOut" aria-label="Perkecil PDF" disabled>−</button>
    <select id="zoom" aria-label="Zoom PDF" disabled><option value="page-fit">Satu layar</option><option value="page-width">Pas lebar</option><option value="0.5">50%</option><option value="0.75">75%</option><option value="1">100%</option><option value="1.25">125%</option><option value="1.5">150%</option><option value="2">200%</option><option value="3">300%</option><option value="custom" hidden>Kustom</option></select>
    <button id="zoomIn" aria-label="Perbesar PDF" disabled>+</button><button id="rotate" disabled title="Putar tampilan 90°, tanpa mengubah PDF asli">Putar ↻</button></div>
-  <select id="scrollMode" aria-label="Mode tampilan PDF" disabled><option value="0">Gulir semua halaman</option><option value="3">Satu halaman</option></select>
+  <select id="scrollMode" aria-label="Mode tampilan PDF" disabled><option value="0">Gulir semua halaman</option><option value="3">Per tampilan</option></select>
+  <select id="spreadMode" aria-label="Susunan halaman PDF" disabled><option value="0">1 halaman</option><option value="2">2 halaman · hlm 1 kanan</option></select>
  </div>
  <div class="toolbar search" role="search">
   <input id="searchInput" type="search" placeholder="Cari teks di PDF" aria-label="Cari teks di PDF" disabled>
-  <button id="findPrev" disabled aria-label="Hasil pencarian sebelumnya">↑</button><button id="findNext" disabled aria-label="Hasil pencarian berikutnya">↓</button>
+  <button id="findPrev" disabled aria-label="Hasil pencarian sebelumnya"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 15 12 8 19 15"/></svg></button><button id="findNext" disabled aria-label="Hasil pencarian berikutnya"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 9 12 16 19 9"/></svg></button>
   <span id="findStatus" role="status" aria-live="polite">Teks dapat diseleksi.</span>
  </div>
  <div id="stage"><div id="viewerContainer" tabindex="0" aria-label="Isi PDF, gulir untuk halaman berikutnya"><div id="viewer" class="pdfViewer"></div></div></div>

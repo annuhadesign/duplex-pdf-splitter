@@ -14,7 +14,7 @@ const viewer = new PDFViewer({container, viewer:el('viewer'), eventBus:bus, link
 links.setViewer(viewer);
 let currentId = '', loading = null, documentPDF = null, downloadURL = '', filename = 'Naskah.pdf';
 let revision = 0, initialized = false, lastHeight = 0, previousWidth = 0, previousHeight = 0;
-const controls = ['pageNumber','zoom','zoomOut','zoomIn','rotate','scrollMode','searchInput','findPrev','findNext'];
+const controls = ['pageNumber','zoom','zoomOut','zoomIn','rotate','scrollMode','spreadMode','searchInput','findPrev','findNext'];
 function status(text, error=false){ el('status').textContent=text; el('status').classList.toggle('error',error); }
 function resize(){
   let viewportHeight = 900;
@@ -36,22 +36,44 @@ function navigation(){
   if(!documentPDF)return;
   el('pageNumber').value=viewer.currentPageNumber;
   el('prev').disabled=viewer.currentPageNumber<=1;
-  el('next').disabled=viewer.currentPageNumber>=documentPDF.numPages;
+  const n=viewer.currentPageNumber;const start=n===1?1:n-n%2;
+  el('next').disabled=viewer.spreadMode===2?(n===1?documentPDF.numPages===1:start+1>=documentPDF.numPages):n>=documentPDF.numPages;
 }
 function go(n){
   if(!initialized)return;
   const page=Math.max(1,Math.min(documentPDF.numPages,Math.trunc(Number(n))||1));
   viewer.scrollPageIntoView({pageNumber:page});navigation();
 }
-el('prev').onclick=()=>go(viewer.currentPageNumber-1);
-el('next').onclick=()=>go(viewer.currentPageNumber+1);
+function step(direction){
+ const n=viewer.currentPageNumber;
+ if(viewer.spreadMode!==2){go(n+direction);return;}
+ const start=n===1?1:n-n%2;
+ go(direction>0?(start===1?2:start+2):(start<=2?1:start-2));
+}
+el('prev').onclick=()=>step(-1);
+el('next').onclick=()=>step(1);
+function bookSlots(){
+ if(viewer.spreadMode!==2)return;
+ document.querySelectorAll('#viewer .spread').forEach(spread=>{
+  const page=spread.querySelector('.page');if(page)spread.style.setProperty('--page-slot',`${page.getBoundingClientRect().width}px`);
+ });
+}
+let bookFrame=0;
+function scheduleBookSlots(){cancelAnimationFrame(bookFrame);bookFrame=requestAnimationFrame(bookSlots);}
+new MutationObserver(scheduleBookSlots).observe(el('viewer'),{childList:true,subtree:true});
+el('spreadMode').onchange=()=>{
+ const n=viewer.currentPageNumber;
+ viewer.spreadMode=Number(el('spreadMode').value);
+ el('viewer').classList.toggle('book-spreads',viewer.spreadMode===2);
+ viewer.currentScaleValue='page-fit';scheduleBookSlots();go(n);navigation();
+};
 el('pageNumber').onchange=()=>go(el('pageNumber').value);
 el('pageNumber').onkeydown=e=>{if(e.key==='Enter'){go(el('pageNumber').value);e.preventDefault();}};
 el('zoom').onchange=()=>{if(el('zoom').value!=='custom'){const n=viewer.currentPageNumber;viewer.currentScaleValue=el('zoom').value;if(['page-fit','page-width'].includes(el('zoom').value))go(n);}};
 function zoomBy(multiplier){viewer.currentScale=Math.max(.25,Math.min(4,viewer.currentScale*multiplier));}
 el('zoomOut').onclick=()=>zoomBy(1/1.2);el('zoomIn').onclick=()=>zoomBy(1.2);
 el('rotate').onclick=()=>{viewer.pagesRotation=(viewer.pagesRotation+90)%360;};
-el('scrollMode').onchange=()=>{viewer.scrollMode=Number(el('scrollMode').value);};
+el('scrollMode').onchange=()=>{viewer.scrollMode=Number(el('scrollMode').value);scheduleBookSlots();};
 el('expand').onclick=()=>{
  const expanded=el('reader').classList.toggle('expanded');
  el('expand').textContent=expanded?'Ringkas panel':'Perbesar panel';resize();
@@ -68,8 +90,8 @@ el('searchInput').onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();search('a
 el('findPrev').onclick=()=>search('again',true);el('findNext').onclick=()=>search('again');
 container.addEventListener('keydown',e=>{
  if(['INPUT','TEXTAREA','SELECT'].includes(e.target.tagName))return;
- if(e.key==='ArrowRight'){e.preventDefault();go(viewer.currentPageNumber+1);}
- if(e.key==='ArrowLeft'){e.preventDefault();go(viewer.currentPageNumber-1);}
+ if(e.key==='ArrowRight'){e.preventDefault();step(1);}
+ if(e.key==='ArrowLeft'){e.preventDefault();step(-1);}
  if(e.key==='Home'&&e.ctrlKey){e.preventDefault();go(1);}
  if(e.key==='End'&&e.ctrlKey){e.preventDefault();go(documentPDF.numPages);}
 });
@@ -78,8 +100,9 @@ bus.on('pagesinit',()=>{
  controls.forEach(id=>el(id).disabled=false);navigation();resize();
  status(`${documentPDF.numPages} halaman · PDF asli · Putar dan zoom hanya mengubah tampilan.`);
 });
-bus.on('pagechanging',navigation);
+bus.on('pagechanging',()=>{navigation();scheduleBookSlots();});
 bus.on('scalechanging',({scale,presetValue})=>{
+ scheduleBookSlots();
  const value=presetValue||String(scale);
  if([...el('zoom').options].some(o=>o.value===value))el('zoom').value=value;
  else{const option=el('zoom').querySelector('[value="custom"]');option.textContent=`${Math.round(scale*100)}%`;el('zoom').value='custom';}
@@ -98,7 +121,7 @@ async function open(args){
  currentId=args.document_id;const token=++revision;initialized=false;
  controls.forEach(id=>el(id).disabled=true);el('prev').disabled=el('next').disabled=true;
  el('pageNumber').value=1;el('pageCount').textContent='/ —';el('searchInput').value='';el('findStatus').textContent='Teks dapat diseleksi.';
- el('scrollMode').value='0';viewer.scrollMode=0;el('zoom').value='page-fit';
+ el('scrollMode').value='0';viewer.scrollMode=0;el('spreadMode').value='0';viewer.spreadMode=0;el('viewer').classList.remove('book-spreads');el('zoom').value='page-fit';
  filename=args.filename||'Naskah.pdf';el('filename').textContent=filename;el('filename').title=filename;
  status('Memuat seluruh dokumen…');
  try{

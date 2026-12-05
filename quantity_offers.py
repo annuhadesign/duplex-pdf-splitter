@@ -48,8 +48,9 @@ def offer_csv(rows, dp_percent):
     return stream.getvalue().encode('utf-8-sig')
 
 
-def offer_html(rows, title, specification, dp_percent):
+def offer_html(rows, title, specification, dp_percent, *, scroll=False):
     body = []
+    class_name = 'litnus-offer offer-all' if scroll else 'litnus-offer'
     for row in rows:
         cells = (f'<td>{row["quantity"]:,}</td>'.replace(',', '.') +
                  (f'<td colspan="3">Belum dapat ditawarkan — diskon perlu disesuaikan</td>' if row['error'] else
@@ -61,12 +62,14 @@ def offer_html(rows, title, specification, dp_percent):
         '.litnus-offer h3{color:#086e68!important;margin:0 0 12px!important;}'
         '.litnus-offer p{color:#355652!important;font-size:14px;line-height:1.5;white-space:pre-wrap;}'
         '.litnus-offer table{border-collapse:collapse;width:100%;font-size:14px;}'
-        '.litnus-offer th{background:#087e77;color:white;text-align:right;padding:9px;}'
-        '.litnus-offer td{padding:8px 9px;border-bottom:1px solid #dae8e4;text-align:right;}'
+        '.litnus-offer th{background:#087e77;color:white;text-align:center!important;vertical-align:middle;padding:9px;}'
+        '.litnus-offer td{padding:8px 9px;border-bottom:1px solid #dae8e4;text-align:center!important;vertical-align:middle;}'
         '.litnus-offer tr:nth-child(even){background:#eff8f5;}'
         '.litnus-offer .offer-scroll{overflow-x:auto;}'
+        '.litnus-offer.offer-all .offer-scroll{max-height:600px;overflow:auto;}'
+        '.litnus-offer.offer-all th{position:sticky;top:0;z-index:1;}'
         '@media print{.litnus-offer{border:0;padding:0}tr{break-inside:avoid}thead{display:table-header-group}}'
-        '</style><div class="litnus-offer"><h3>LITNUS PRINTLAB · PENAWARAN CETAK</h3>'
+        f'</style><div class="{class_name}"><h3>LITNUS PRINTLAB · PENAWARAN CETAK</h3>'
         f'<p><b>{html.escape(title)}</b><br>{html.escape(specification)}</p>'
         '<div class="offer-scroll"><table><thead><tr><th>Jumlah (eks)</th><th>Harga / eks</th>'
         f'<th>Subtotal cetak</th><th>DP {dp_percent:g}%</th></tr></thead><tbody>'
@@ -100,20 +103,7 @@ def render_quantity_offers(config, result, *, title, specification, qty, special
     scope = 'Ringkas' if view == options[0] else 'Semua'
     public_spec = specification + (f' · Termasuk diskon khusus {discount:g}%' if discount else '')
     markup = offer_html(selected, title, public_spec, config['dp'])
-    if view == options[0]:
-        st.markdown(markup, unsafe_allow_html=True)
-    else:
-        st.markdown(f'**{title}**')
-        st.caption(public_spec)
-        st.dataframe([
-            {'Jumlah (eks)': row['quantity'],
-             'Harga / eks': rupiah(row['unit']) if not row['error'] else 'Diskon perlu disesuaikan',
-             'Subtotal cetak': rupiah(row['total']) if not row['error'] else '—',
-             f'DP {config["dp"]:g}%': rupiah(row['dp']) if not row['error'] else '—'}
-            for row in selected
-        ], hide_index=True, use_container_width=True, height=600)
-        st.caption('Harga sudah termasuk cetak isi dan penjilidan. Subtotal dan DP belum termasuk ongkir, '
-                   'penyesuaian berkas, biaya lain-lain, dan pajak tambahan jika berlaku.')
+    st.markdown(offer_html(selected, title, public_spec, config['dp'], scroll=view != options[0]), unsafe_allow_html=True)
     if any(row['error'] for row in rows):
         st.warning('Sebagian jumlah tidak dapat ditawarkan dengan diskon khusus ini. '
                    'Kurangi diskon khusus atau nonaktifkan penyertaannya pada tabel penawaran.')
