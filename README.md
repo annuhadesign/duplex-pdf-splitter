@@ -1,3 +1,9 @@
+# Litnus PrintLab — V4
+
+Patch V4 menambah ledger refund/koreksi, invoice & bukti PDF, stok, pembagian role, performa marketing, pengingat, Excel dan backup logis. Baca **PANDUAN_UPDATE_V4.md**, terutama tentang pemisahan database staging dan risiko rollback ke V3 setelah koreksi.
+
+---
+
 # Litnus PrintLab — V3 Operasional
 
 Patch V3 dari Litnus PrintLab V2: CRM pelanggan, penawaran resmi PDF/nomor otomatis, persetujuan diskon, pesanan & produksi, pembayaran tercatat, dashboard internal. Lihat **PANDUAN_UPDATE_V3.md** untuk setup, hak akses, QA, dan keterbatasan. Secrets serta seluruh tarif produksi tetap privat. Tidak ada dependency tambahan dari V2.

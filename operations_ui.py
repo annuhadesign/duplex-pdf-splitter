@@ -6,6 +6,9 @@ import operations as op
 from operations_core import STAGES,CANCELLED,today,number,rupiah,expired
 from official_quote import quote_pdf
 from hpp_access import identity, hpp_unlocked, render_hpp_gate
+from operations_roles import roles,can
+import operations_reports as reports
+from operations_v4_ui import order_view as order_view_v4,stock_view,marketing_view,alerts_view,reports_view
 
 
 def nonce(key):
@@ -35,7 +38,7 @@ def customer_label(c):
 
 
 def create_from_calculator(secrets,spec,result,version,dp_percent,shipping_fee,extra_fee,payment_scheme,discount,key):
-    if not op.actor(secrets):return
+    if not can("marketing",secrets):return
     with st.expander('Buat penawaran resmi / ajukan diskon',expanded=False):
         st.caption('Penawaran menyimpan hasil kalkulasi ini sebagai snapshot. Pembayaran dicatat terpisah pada menu Operasional.')
         try:
@@ -132,72 +135,13 @@ def quote_view(secrets):
         if q['status']=='Disetujui' and not is_expired:
             with st.form(f'convert:{i}'):
                 due=st.date_input('Target selesai (opsional)',value=None,min_value=today())
+                pay_due=st.date_input('Jatuh tempo pelunasan (opsional)',value=None,min_value=today())
                 ok=st.checkbox('Pelanggan sudah menyetujui penawaran ini.')
                 submit=st.form_submit_button('Buat pesanan produksi',type='primary')
             if submit:
                 if not ok:st.warning('Centang konfirmasi persetujuan pelanggan.')
-                else:execute(lambda:op.convert(i,due),'Pesanan dibuat. Buka menu Pesanan.')
+                else:execute(lambda:op.convert(i,due,pay_due),'Pesanan dibuat. Buka menu Pesanan.')
         if q.get('order_id'):st.caption('Nomor pesanan: '+number(q['order_id'],'PLO'))
-
-
-def order_view(secrets):
-    st.subheader('Pesanan & produksi')
-    a,b=st.columns([1.4,1]);search=a.text_input('Cari judul, pelanggan atau nomor',max_chars=200,key='order-search');status=b.selectbox('Status',['Semua',*STAGES,CANCELLED],key='order-status')
-    records=op.orders(status,search)
-    if not records:st.info('Belum ada pesanan. Buat dari penawaran yang sudah disetujui.');return
-    lookup={o['id']:o for o in records};i=st.selectbox('Pilih pesanan',list(lookup),format_func=lambda i:f'{number(i,"PLO")} · {lookup[i]["spec"]["title"]} · {lookup[i]["status"]}',key='order-select');o=lookup[i];v=o['version']
-    st.caption(f'{number(o["quote_id"],"PLQ")} · {o["customer"]["name"]} · {o["qty"]} eks · Target: {o["due_date"] or "Belum dijadwalkan"}')
-    st.write('**Status:**',o['status'])
-    with st.expander('Spesifikasi & pengiriman'):
-        spec=o['spec'];st.text(' | '.join(str(spec[k]) for k in ('size','paper','mode','binding','cover','lamination','print_method') if spec.get(k)))
-        st.text(f'{spec.get("color",0)} hlm warna + {spec.get("bw",0)} hlm hitam putih')
-        if o['customer'].get('phone'):st.text('Kontak: '+o['customer']['phone'])
-        st.text('Alamat: '+(spec.get('shipping_address') or o['customer'].get('address') or 'Belum diisi'))
-        st.text('Kurir: '+(spec.get('shipping_vendor') or 'Belum ditentukan'))
-    if o['status'] in STAGES:st.progress(STAGES.index(o['status'])/(len(STAGES)-1),text=' → '.join(STAGES))
-    if o['due_date'] and o['due_date']<today() and o['status'] not in (STAGES[-1],CANCELLED):st.warning('Target produksi terlewati.')
-    total=o['service']+(o['shipping'] or 0);balance=total-o['paid']
-    a,b,c=st.columns(3);a.metric('Tagihan diketahui',rupiah(total));b.metric('Diterima',rupiah(o['paid']));c.metric('Sisa tagihan',rupiah(balance))
-    if o['shipping'] is None:st.info('Ongkir belum diketahui. Tagihan bersifat sementara.')
-    closed=o['status'] in (STAGES[-1],CANCELLED)
-    if not closed and o['shipping'] is None:
-        with st.form(f'shipping:{i}:{v}'):
-            ship=st.number_input('Ongkir final (Rp) — 0 bila ambil sendiri',min_value=0,step=1000)
-            agreed=st.checkbox('Nominal sudah dikonfirmasi dengan pelanggan; tidak dapat diubah di V3 awal.')
-            submit=st.form_submit_button('Tetapkan ongkir')
-        if submit:
-            if not agreed:st.warning('Konfirmasi ongkir terlebih dahulu.')
-            else:execute(lambda:op.confirm_shipping(i,v,ship),'Ongkir ditetapkan.')
-    if not closed and o['status'] in STAGES:
-        desired=STAGES[STAGES.index(o['status'])+1]
-        with st.form(f'order-step:{i}:{v}'):
-            note=st.text_input('Catatan produksi (opsional)',max_chars=800)
-            submit=st.form_submit_button(f'Lanjut ke {desired}',type='primary')
-        if submit:execute(lambda:op.move(i,v,desired,note),'Status produksi diperbarui.')
-    if identity(secrets,admin_only=True):
-        with st.expander('Pembayaran & administrasi (PIN)',expanded=False):
-            if render_hpp_gate(secrets,f'operations-payment:{i}',admin_only=True):
-                if not closed and balance>0:
-                    with st.form(f'payment:{i}:{v}'):
-                        value=st.number_input('Pembayaran diterima (Rp)',min_value=0,max_value=int(balance),step=1000)
-                        method=st.selectbox('Metode',['Transfer','Tunai','QRIS','Lainnya'])
-                        reference=st.text_input('Referensi / catatan pembayaran (wajib)',max_chars=200,help='Jangan masukkan PIN, password atau nomor kartu.')
-                        confirmed=st.checkbox('Dana benar-benar sudah diterima. Ini hanya pencatatan, bukan pengiriman uang.')
-                        submit=st.form_submit_button('Catat pembayaran',type='primary')
-                    if submit:
-                        if not confirmed:st.warning('Konfirmasi penerimaan dana dahulu.')
-                        else:
-                            n=nonce(f'payment:{i}:{v}');execute(lambda:op.payment(i,v,value,method,reference,n),'Pembayaran tercatat.')
-                history=op.payments(i)
-                if history:st.dataframe([{'Tanggal':p['paid_at'],'Nominal':rupiah(p['amount']),'Metode':p['method'],'Referensi':p['reference']} for p in history],hide_index=True,use_container_width=True)
-                if o['status']==STAGES[0] and o['paid']==0:
-                    with st.form(f'cancel:{i}:{v}'):
-                        reason=st.text_input('Alasan pembatalan',max_chars=800)
-                        submit=st.form_submit_button('Batalkan pesanan belum bayar')
-                    if submit:execute(lambda:op.move(i,v,CANCELLED,reason),'Pesanan dibatalkan.')
-    with st.expander('Riwayat status produksi'):
-        events=op.order_history(i)
-        st.dataframe([{'Tanggal':e['created_at'],'Aktivitas':e['action'],'Catatan':e['note']} for e in events],hide_index=True,use_container_width=True)
 
 
 def dashboard_view(secrets):
@@ -211,22 +155,37 @@ def dashboard_view(secrets):
     a,b=st.columns(2);a.metric('Pesanan masuk',co['orders']);b.metric('Sisa tagihan saat ini',rupiah(co['outstanding']))
     if co['unknown_shipping']:st.caption(f'{co["unknown_shipping"]} pesanan belum punya ongkir; tidak dimasukkan ke nilai tagihan.')
     st.markdown('**Kas tercatat dan penyelesaian pada bulan ini**')
-    a,b=st.columns(2);a.metric('Pembayaran diterima (semua pesanan)',rupiah(data['cash']));b.metric('Pesanan selesai',done['count'])
+    cash=reports.cash_breakdown(month)
+    a,b=st.columns(2);a.metric('Penerimaan tercatat',rupiah(cash['received']));b.metric('Refund tercatat',rupiah(cash['refunded']))
+    a,b=st.columns(2);a.metric('Koreksi pembukuan',rupiah(cash['corrected']));b.metric('Pembayaran neto ledger',rupiah(cash['net']))
+    st.caption(f'Pesanan selesai pada bulan ini: {done["count"]}. Koreksi bukan arus kas keluar; refund dicatat setelah dana dikembalikan.')
     a,b=st.columns(2);a.metric('Omzet cetak selesai',rupiah(done['printing']));b.metric('Estimasi laba cetak selesai',rupiah(done['printing']-done['hpp']))
     if data['stages']:st.bar_chart(data['stages'],x='status',y='count')
 
 
 def render(secrets):
-    if not op.actor(secrets):st.info('Operasional hanya untuk akun Google staf/admin yang diizinkan.');return
+    rs=roles(secrets)
+    if not rs:st.info('Operasional hanya untuk akun Google staf/admin yang diizinkan.');return
     try:
         op.schema()
         if 'operations_flash' in st.session_state:st.success(st.session_state.pop('operations_flash'))
-        sections=['Pelanggan','Penawaran','Pesanan']
-        if identity(secrets,admin_only=True):sections.append('Dashboard')
-        page=st.radio('Menu operasional',sections,horizontal=True,key='operations-section')
-        if page=='Pelanggan':customer_view()
-        elif page=='Penawaran':quote_view(secrets)
-        elif page=='Pesanan':order_view(secrets)
-        else:dashboard_view(secrets)
+        sections=[]
+        if 'marketing' in rs:sections.extend(('Pelanggan','Penawaran'))
+        sections.append('Pesanan')
+        if 'production' in rs:sections.append('Stok')
+        if 'marketing' in rs:sections.append('Marketing')
+        sections.append('Pengingat')
+        if 'admin' in rs:sections.extend(('Dashboard','Laporan'))
+        if st.session_state.get('operations-section') not in sections:st.session_state.pop('operations-section',None)
+        with st.container(key='operations_hub'):
+            page=st.radio('Menu operasional',sections,horizontal=True,key='operations-section')
+            if page=='Pelanggan':customer_view()
+            elif page=='Penawaran':quote_view(secrets)
+            elif page=='Pesanan':order_view_v4(secrets,execute,nonce)
+            elif page=='Stok':stock_view(secrets,execute,nonce)
+            elif page=='Marketing':marketing_view(secrets,execute)
+            elif page=='Pengingat':alerts_view()
+            elif page=='Dashboard':dashboard_view(secrets)
+            elif page=='Laporan':reports_view(secrets)
     except (ValueError,PermissionError) as e:st.warning(str(e))
     except Exception:st.error('Operasional belum dapat dibuka. Periksa konfigurasi dan izin database.')

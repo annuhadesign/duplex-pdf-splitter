@@ -7,24 +7,20 @@ import streamlit as st
 import settings
 from hpp_access import identity, hpp_unlocked
 from quote_history import account
+from operations_roles import actor,roles,can,finance_unlocked
+from operations_schema_v4 import migrate
 from operations_core import (text, amount, percentage, freeze, final_price, number, today,
                              validate_expiry, expired, next_status, STAGES, CANCELLED)
 
 
-def actor(config=None):
-    config = st.secrets.to_dict() if config is None else config
-    who = account()
-    if not who:
-        return None
-    allowed = {e.strip().lower() for e in config.get('operations', {}).get('staff_emails',[]) if isinstance(e,str)}
-    return who if identity(config,admin_only=True) or st.user.get('email','').strip().lower() in allowed else None
-
-
-def require(finance=False):
-    config = st.secrets.to_dict()
-    who = actor(config)
-    if not who or finance and not hpp_unlocked(config,admin_only=True):
-        raise PermissionError('Akses internal tidak diizinkan.' if not finance else 'Admin dan PIN diperlukan.')
+def require(finance=False, permission=None, admin_pin=False):
+    config=st.secrets.to_dict();who=actor(config);rs=roles(config)
+    if not who or permission and permission not in rs:
+        raise PermissionError('Akses internal tidak diizinkan untuk peran ini.')
+    if admin_pin and not hpp_unlocked(config,admin_only=True):
+        raise PermissionError('Admin dan PIN HPP diperlukan.')
+    if finance and not ('admin' in rs and hpp_unlocked(config,admin_only=True) or finance_unlocked(config)):
+        raise PermissionError('Akses keuangan dan PIN diperlukan.')
     return who
 
 
@@ -63,6 +59,7 @@ def schema():
         c.execute('CREATE INDEX IF NOT EXISTS litnus_v3_customer_name ON litnus_v3_customers (lower(name))')
         c.execute('CREATE INDEX IF NOT EXISTS litnus_v3_payment_order ON litnus_v3_payments(order_id)')
         c.execute('CREATE INDEX IF NOT EXISTS litnus_v3_events_entity ON litnus_v3_events(entity,entity_id,id DESC)')
+        migrate(c)
     return True
 
 
@@ -71,7 +68,7 @@ def event(c,who,entity,i,action,note=''):
 
 
 def customers(search='', include_archived=False, limit=200):
-    require()
+    require(permission="marketing")
     query = '%'+text(search,'Pencarian',200).lower()+'%'
     with settings.connect() as c, c.cursor(row_factory=dict_row) as cur:
         return cur.execute('''SELECT id,name,company,phone,email,address,notes,active,version,created_at
@@ -81,7 +78,7 @@ def customers(search='', include_archived=False, limit=200):
 
 
 def save_customer(fields, customer_id=None, version=None):
-    who = require()
+    who = require(permission="marketing")
     v = tuple(text(fields.get(k,''),k,lim,required=k=='name') for k,lim in
               [('name',150),('company',150),('phone',50),('email',160),('address',700),('notes',1000)])
     if v[3] and '@' not in v[3]:
@@ -98,7 +95,7 @@ def save_customer(fields, customer_id=None, version=None):
 
 
 def customer_history(i):
-    require()
+    require(permission="marketing")
     with settings.connect() as c,c.cursor(row_factory=dict_row) as cur:
         return cur.execute('''SELECT q.id AS quote_id,q.created_at,q.spec->>'title' AS title,q.status AS quote_status,q.total,
             o.id AS order_id,o.status AS order_status FROM litnus_v3_quotes q LEFT JOIN litnus_v3_orders o ON o.quote_id=q.id
@@ -106,7 +103,7 @@ def customer_history(i):
 
 
 def set_customer_active(i, version, active):
-    who=require()
+    who=require(permission="marketing")
     with settings.connect() as c:
         row=c.execute('UPDATE litnus_v3_customers SET active=%s,version=version+1 WHERE id=%s AND version=%s RETURNING id',(bool(active),i,version)).fetchone()
         if not row: raise ValueError('Data sudah berubah. Muat ulang.')
@@ -114,7 +111,7 @@ def set_customer_active(i, version, active):
 
 
 def create_quote(customer_id,spec,result,tariff_version,dp_percent,shipping_fee,extra_fee,payment_scheme,requested,reason,valid_until,nonce):
-    who=require(); spec,b=freeze(spec,result,dp_percent,shipping_fee,extra_fee,payment_scheme)
+    who=require(permission="marketing"); spec,b=freeze(spec,result,dp_percent,shipping_fee,extra_fee,payment_scheme)
     requested=percentage(requested); reason=text(reason,'Alasan permintaan diskon',800,required=bool(requested))
     validate_expiry(valid_until); nonce=text(nonce,'ID permintaan',80,True)
     status='Menunggu persetujuan' if requested else 'Disetujui'
@@ -151,7 +148,7 @@ QUOTE_PUBLIC = '''q.id,q.created_at,q.created_by,q.customer_id,q.customer,q.spec
 
 
 def quotes(status='Semua',search='',limit=150):
-    require();search='%'+text(search,'Pencarian',200).lower()+'%'
+    require(permission="marketing");search='%'+text(search,'Pencarian',200).lower()+'%'
     with settings.connect() as c,c.cursor(row_factory=dict_row) as cur:
         return cur.execute(f'''SELECT {QUOTE_PUBLIC},o.id AS order_id FROM litnus_v3_quotes q
             LEFT JOIN litnus_v3_orders o ON o.quote_id=q.id
@@ -160,7 +157,7 @@ def quotes(status='Semua',search='',limit=150):
 
 
 def decide(i,approve,percent,note):
-    who=require(finance=True);note=text(note,'Catatan keputusan',800,True)
+    who=require(admin_pin=True);note=text(note,'Catatan keputusan',800,True)
     with settings.connect() as c,c.cursor(row_factory=dict_row) as cur:
         q=cur.execute('SELECT * FROM litnus_v3_quotes WHERE id=%s FOR UPDATE',(i,)).fetchone()
         if not q or q['status']!='Menunggu persetujuan':raise ValueError('Pengajuan sudah diproses.')
@@ -179,14 +176,15 @@ def decide(i,approve,percent,note):
 
 
 def quote_private(i):
-    require(finance=True)
+    require(admin_pin=True)
     with settings.connect() as c,c.cursor(row_factory=dict_row) as cur:
         return cur.execute('SELECT hpp_total,min_unit,qty,base_unit FROM litnus_v3_quotes WHERE id=%s',(i,)).fetchone()
 
 
-def convert(i,due_date):
-    who=require()
+def convert(i,due_date,payment_due=None):
+    who=require(permission="marketing")
     if due_date and (not isinstance(due_date,date) or due_date<today()):raise ValueError('Target selesai tidak boleh di masa lalu.')
+    if payment_due and (not isinstance(payment_due,date) or payment_due<today()):raise ValueError('Jatuh tempo tidak boleh di masa lalu.')
     with settings.connect() as c,c.cursor(row_factory=dict_row) as cur:
         q=cur.execute('SELECT status,valid_until,shipping FROM litnus_v3_quotes WHERE id=%s FOR UPDATE',(i,)).fetchone()
         if not q:raise ValueError('Penawaran tidak ditemukan.')
@@ -194,21 +192,30 @@ def convert(i,due_date):
             old=cur.execute('SELECT id FROM litnus_v3_orders WHERE quote_id=%s',(i,)).fetchone()
             return old['id']
         if q['status']!='Disetujui' or expired(q['valid_until']):raise ValueError('Hanya penawaran disetujui dan belum kedaluwarsa yang bisa menjadi pesanan.')
-        oid=cur.execute('INSERT INTO litnus_v3_orders(quote_id,created_by,due_date,status,shipping) VALUES (%s,%s,%s,%s,%s) RETURNING id',(i,who,due_date,STAGES[0],q['shipping'])).fetchone()['id']
+        oid=cur.execute('INSERT INTO litnus_v3_orders(quote_id,created_by,due_date,status,shipping,payment_due) VALUES (%s,%s,%s,%s,%s,%s) RETURNING id',(i,who,due_date,STAGES[0],q['shipping'],payment_due)).fetchone()['id']
         cur.execute("UPDATE litnus_v3_quotes SET status='Dipesan' WHERE id=%s",(i,))
         event(c,who,'order',oid,'created',f'Penawaran {number(i,"PLQ")}');return oid
 
 
-ORDER_PUBLIC = '''o.id,o.quote_id,o.status,o.version,o.due_date,o.created_at,o.completed_at,o.shipping,
- q.customer,q.spec,q.qty,q.service,q.printing,q.unit,q.minimum_dp,q.payment_scheme,
+ORDER_PUBLIC = '''o.id,o.quote_id,o.status,o.version,o.due_date,o.payment_due,o.created_at,o.completed_at,o.shipping,
+ q.customer,q.spec,q.qty,q.service,q.printing,q.unit,q.minimum_dp,q.payment_scheme,q.adjustment,q.extra,
  COALESCE(p.paid,0) AS paid'''
 
 
+ORDER_PRODUCTION = """o.id,o.quote_id,o.status,o.version,o.due_date,o.created_at,o.completed_at,
+    jsonb_build_object('name',q.customer->>'name','phone',q.customer->>'phone','address',q.customer->>'address') AS customer,
+    q.spec,q.qty,(o.shipping IS NOT NULL) AS shipping_known,
+    CASE WHEN q.payment_scheme='Bayar penuh di awal' THEN o.shipping IS NOT NULL AND COALESCE(p.paid,0)>=q.service+o.shipping
+        ELSE COALESCE(p.paid,0)>=q.minimum_dp END AS can_start,
+    o.shipping IS NOT NULL AND COALESCE(p.paid,0)>=q.service+o.shipping AS can_finish"""
+
+
 def orders(status='Semua',search='',limit=150):
-    require();search='%'+text(search,'Pencarian',200).lower()+'%'
+    require(); rs=roles(); projection=ORDER_PUBLIC if rs.intersection({'marketing','finance'}) else ORDER_PRODUCTION
+    search='%'+text(search,'Pencarian',200).lower()+'%'
     with settings.connect() as c,c.cursor(row_factory=dict_row) as cur:
-        return cur.execute(f'''SELECT {ORDER_PUBLIC} FROM litnus_v3_orders o JOIN litnus_v3_quotes q ON q.id=o.quote_id
-            LEFT JOIN LATERAL (SELECT sum(amount) paid FROM litnus_v3_payments WHERE order_id=o.id) p ON true
+        return cur.execute(f'''SELECT {projection} FROM litnus_v3_orders o JOIN litnus_v3_quotes q ON q.id=o.quote_id
+            LEFT JOIN LATERAL (SELECT sum(signed_amount) paid FROM litnus_v4_ledger WHERE order_id=o.id) p ON true
             WHERE (%s='Semua' OR o.status=%s) AND (lower(q.customer->>'name') LIKE %s OR lower(q.spec->>'title') LIKE %s OR ('PLO-'||lpad(o.id::text,7,'0')) ILIKE %s)
             ORDER BY o.id DESC LIMIT %s''',(status,status,search,search,search,min(300,max(1,int(limit))))).fetchall()
 
@@ -216,12 +223,12 @@ def orders(status='Semua',search='',limit=150):
 def _order_locked(cur,i,version):
     row=cur.execute('''SELECT o.*,q.service,q.minimum_dp,q.payment_scheme FROM litnus_v3_orders o JOIN litnus_v3_quotes q ON q.id=o.quote_id WHERE o.id=%s FOR UPDATE OF o''',(i,)).fetchone()
     if not row or row['version']!=version:raise ValueError('Pesanan telah berubah. Muat ulang.')
-    row['paid']=cur.execute('SELECT COALESCE(sum(amount),0) paid FROM litnus_v3_payments WHERE order_id=%s',(i,)).fetchone()['paid']
+    row['paid']=cur.execute('SELECT COALESCE(sum(signed_amount),0) paid FROM litnus_v4_ledger WHERE order_id=%s',(i,)).fetchone()['paid']
     return row
 
 
 def confirm_shipping(i,version,shipping):
-    who=require();shipping=amount(shipping,'Ongkir')
+    rs=roles(); who=require(permission='marketing') if 'marketing' in rs else require(finance=True);shipping=amount(shipping,'Ongkir')
     with settings.connect() as c,c.cursor(row_factory=dict_row) as cur:
         o=_order_locked(cur,i,version)
         if o['shipping'] is not None or o['status'] in (STAGES[-1],CANCELLED):raise ValueError('Ongkir sudah ditetapkan atau pesanan ditutup.')
@@ -246,31 +253,33 @@ def payment(i,version,value,method,reference,nonce):
 
 
 def move(i,version,desired,note=''):
-    who=require(finance=desired==CANCELLED);note=text(note,'Catatan status',800,required=desired==CANCELLED)
+    who=require(admin_pin=True) if desired==CANCELLED else require(permission='production');note=text(note,'Catatan status',800,required=desired==CANCELLED)
     with settings.connect() as c,c.cursor(row_factory=dict_row) as cur:
         o=_order_locked(cur,i,version)
         if desired==CANCELLED:
-            if o['status']!=STAGES[0] or o['paid']!=0:raise ValueError('Pembatalan hanya sebelum produksi dan tanpa pembayaran. Hubungi admin untuk koreksi manual.')
+            if o['status'] in (STAGES[-1],CANCELLED) or o['paid']!=0:raise ValueError('Pembatalan hanya untuk pesanan aktif dengan saldo pembayaran neto nol. Catat refund/koreksi terlebih dahulu.')
         else:
+            required=o['service']+(o['shipping'] or 0) if o['payment_scheme']=='Bayar penuh di awal' else o['minimum_dp']
+            if o['paid']<required:raise ValueError('Pembayaran awal belum memenuhi syarat produksi.')
             next_status(o['status'],desired,paid=o['paid'],minimum_dp=o['minimum_dp'],service=o['service'],shipping=o['shipping'],payment_scheme=o['payment_scheme'])
         cur.execute('UPDATE litnus_v3_orders SET status=%s,version=version+1,completed_at=CASE WHEN %s THEN now() ELSE NULL END WHERE id=%s',(desired,desired==STAGES[-1],i))
         event(c,who,'order',i,desired,note)
 
 
 def order_history(i):
-    require()
+    require();all_notes=bool(roles().intersection({'marketing','finance'}))
     with settings.connect() as c,c.cursor(row_factory=dict_row) as cur:
-        return cur.execute("SELECT created_at,action,note FROM litnus_v3_events WHERE entity='order' AND entity_id=%s ORDER BY id DESC LIMIT 100",(i,)).fetchall()
+        return cur.execute("SELECT created_at,action,CASE WHEN %s OR action=ANY(%s) THEN note ELSE '' END AS note FROM litnus_v3_events WHERE entity='order' AND entity_id=%s ORDER BY id DESC LIMIT 100",(all_notes,list(STAGES),i)).fetchall()
 
 
 def payments(i):
     require(finance=True)
     with settings.connect() as c,c.cursor(row_factory=dict_row) as cur:
-        return cur.execute('SELECT paid_at,amount,method,reference FROM litnus_v3_payments WHERE order_id=%s ORDER BY id DESC',(i,)).fetchall()
+        return cur.execute('SELECT recorded_at AS paid_at,signed_amount AS amount,method,reference,kind,payment_id,id,reason FROM litnus_v4_ledger WHERE order_id=%s ORDER BY recorded_at DESC,id DESC',(i,)).fetchall()
 
 
 def dashboard(month):
-    require(finance=True)
+    require(admin_pin=True)
     start=date(month.year,month.month,1);end=(start.replace(day=28)+timedelta(days=4)).replace(day=1)
     with settings.connect() as c,c.cursor(row_factory=dict_row) as cur:
         data=cur.execute('''SELECT count(*) orders,COALESCE(sum(q.printing),0) printing,COALESCE(sum(q.hpp_total),0) hpp,
@@ -278,10 +287,10 @@ def dashboard(month):
             COALESCE(sum(greatest(q.service+COALESCE(o.shipping,0)-COALESCE(p.paid,0),0)),0) outstanding,
             count(*) FILTER (WHERE o.shipping IS NULL) unknown_shipping
             FROM litnus_v3_orders o JOIN litnus_v3_quotes q ON q.id=o.quote_id
-            LEFT JOIN LATERAL (SELECT sum(amount) paid FROM litnus_v3_payments WHERE order_id=o.id) p ON true
+            LEFT JOIN LATERAL (SELECT sum(signed_amount) paid FROM litnus_v4_ledger WHERE order_id=o.id) p ON true
             WHERE o.status<>%s AND (o.created_at AT TIME ZONE 'Asia/Jakarta')::date >= %s AND (o.created_at AT TIME ZONE 'Asia/Jakarta')::date < %s''',(CANCELLED,start,end)).fetchone()
-        cash=cur.execute('''SELECT COALESCE(sum(amount),0) paid FROM litnus_v3_payments WHERE
-            (paid_at AT TIME ZONE 'Asia/Jakarta')::date >= %s AND (paid_at AT TIME ZONE 'Asia/Jakarta')::date < %s''',(start,end)).fetchone()['paid']
+        cash=cur.execute('''SELECT COALESCE(sum(signed_amount),0) paid FROM litnus_v4_ledger WHERE
+            (recorded_at AT TIME ZONE 'Asia/Jakarta')::date >= %s AND (recorded_at AT TIME ZONE 'Asia/Jakarta')::date < %s''',(start,end)).fetchone()['paid']
         done=cur.execute('''SELECT count(*) count,COALESCE(sum(q.printing),0) printing,COALESCE(sum(q.hpp_total),0) hpp
             FROM litnus_v3_orders o JOIN litnus_v3_quotes q ON q.id=o.quote_id WHERE o.status=%s AND
             (o.completed_at AT TIME ZONE 'Asia/Jakarta')::date >= %s AND (o.completed_at AT TIME ZONE 'Asia/Jakarta')::date < %s''',(STAGES[-1],start,end)).fetchone()

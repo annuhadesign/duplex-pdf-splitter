@@ -40,6 +40,7 @@ from hpp_access import identity, hpp_unlocked, lock_hpp, render_hpp_gate, monito
 from config_migration import merge_seed
 from quote_history import account, save_quote, list_quotes
 from operations import actor as operations_actor
+from operations_roles import finance_unlocked,monitor_finance,lock_finance,can as operations_can
 from operations_ui import render as render_operations, create_from_calculator
 from production_costs_ui import (edit_costs, render_production, render_simulation,
                                  render_content_volume_prices, render_sale_details)
@@ -1152,6 +1153,8 @@ admin = bool(identity(secrets, admin_only=True))
 operations_allowed = bool(operations_actor(secrets))
 if hpp_unlocked(secrets):
     monitor_hpp_access(secrets)
+if not admin and finance_unlocked(secrets):
+    monitor_finance(secrets)
 
 if 'anon_name' not in st.session_state:
     st.session_state['anon_name'] = 'Tamu Studio'
@@ -1186,6 +1189,11 @@ initials = ''.join([part[0] for part in user_full_name.split()[:2]]).upper() or 
 st.markdown("""
 <style>
 .st-key-mobile_nav, .mobile-total {display:none!important}
+.st-key-operations_hub [role="radiogroup"]{flex-wrap:wrap!important;gap:8px!important}
+.st-key-operations_hub [data-testid="stForm"]{border-color:#b9d7d2;border-radius:12px}
+.st-key-operations_hub [data-testid="stMetric"]{background:rgba(255,255,255,.45);border:1px solid rgba(255,255,255,.7);border-radius:12px;padding:12px;min-width:0}
+.st-key-operations_hub [data-testid="stMetricValue"]{font-size:clamp(1.15rem,2vw,1.8rem);white-space:normal;overflow-wrap:anywhere}
+@media(max-width:900px){.st-key-operations_hub [role="radiogroup"] label{min-height:44px;padding:6px!important}.st-key-operations_hub [data-testid="stMetric"]{padding:8px}.st-key-operations_hub [data-testid="stMetricValue"]{font-size:1.1rem!important}}
 @media(max-width:900px){
  .st-key-canvas_shell [data-testid="stColumn"]:has(.st-key-canvas_sidebar){display:none!important}
  .st-key-mobile_nav{display:block!important;position:fixed!important;bottom:0;left:0;right:0;z-index:9999;
@@ -1320,6 +1328,7 @@ with col_main:
                         st.success(f'Saat ini masuk sebagai **{user_full_name}**.')
                         if st.button('Keluar dari Akun Google', key='btn_do_google_logout', type='primary', use_container_width=True):
                             lock_hpp(secrets, 'logout')
+                            lock_finance()
                             st.logout()
                     elif 'auth' in secrets:
                         if st.button('Masuk dengan Akun Google', key='btn_do_google_login', type='primary', use_container_width=True):
@@ -1356,6 +1365,7 @@ with col_main:
                         st.session_state['anon_name'] = new_anon.strip() or 'Tamu Studio'
                         if logged_in:
                             lock_hpp(secrets, 'logout')
+                            lock_finance()
                             st.logout()
                         else:
                             new_name = st.session_state['anon_name']
@@ -2011,7 +2021,7 @@ with col_main:
                                         st.success(f'Penawaran PL-{qid:06d} disimpan untuk akun ini.')
                                     except Exception:
                                         st.warning('Penawaran belum berhasil disimpan.')
-                            if operations_allowed:
+                            if operations_can('marketing',secrets):
                                 official_spec = dict(title=title,size=size,orientation=orientation,paper=paper,
                                     mode=mode,binding=binding,cover=cover,lamination=lamination,package=package,
                                     qty=qty,color=color,bw=bw,print_method=selected_route_label(selected_route,job) if selected_route else 'Estimasi manual',
