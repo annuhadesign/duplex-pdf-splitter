@@ -89,10 +89,11 @@ def _customer_form(c,adding=False):
 
 
 def customer_view():
-    a,b=st.columns([3,1],vertical_alignment='center')
-    a.subheader('Pelanggan')
+    a,b=st.columns([2,1],vertical_alignment='center')
+    a.subheader('Pelanggan',anchor=False)
     if not st.session_state.get('crm-add-mode'):
-        b.button('Tambah pelanggan',icon=':material/add:',type='primary',width='stretch',key='crm-add',on_click=lambda:st.session_state.update({'crm-add-mode':True}))
+        with b.container(horizontal=True,horizontal_alignment='right'):
+            st.button('Tambah pelanggan',icon=':material/add:',type='primary',width='content',key='crm-add',on_click=lambda:st.session_state.update({'crm-add-mode':True}))
     if st.session_state.get('crm-add-mode'):
         with st.container(key='ops_panel_crm_add'):
             st.markdown('**Tambah pelanggan baru**')
@@ -100,11 +101,17 @@ def customer_view():
             st.button('Batal / kembali ke daftar',key='crm-add-cancel',width='stretch',on_click=lambda:st.session_state.update({'crm-add-mode':False}))
         return
     with st.container(key='ops_panel_customers'):
-        search=st.text_input('Cari pelanggan',key='crm-search',max_chars=200,placeholder='Nama, instansi, telepon, atau email')
-        archived=st.checkbox('Sertakan pelanggan diarsipkan',key='crm-archived')
+        search=st.session_state.get('crm-search','')
+        archived=st.session_state.get('crm-archived',False)
         records=op.customers(search,archived)
+        if not records and not search and not archived and not op.customers('',True,limit=1):
+            st.markdown('''<div class="ops-empty"><strong>Belum ada pelanggan</strong>
+                <span>Pilih <b>Tambah pelanggan</b> untuk menyimpan kontak pertama. Nama pelanggan cukup untuk memulai.</span></div>''',unsafe_allow_html=True)
+            return
+        st.text_input('Cari pelanggan',key='crm-search',max_chars=200,placeholder='Nama, instansi, telepon, atau email',icon=':material/search:')
+        st.checkbox('Sertakan pelanggan diarsipkan',key='crm-archived')
         if not records:
-            st.info('Tidak ada pelanggan yang sesuai dengan pencarian.' if search else 'Belum ada pelanggan yang ditampilkan. Gunakan tombol Tambah pelanggan.')
+            st.info('Tidak ada hasil. Coba kata kunci lain atau hapus pencarian.' if search else 'Semua pelanggan diarsipkan. Centang pilihan di atas untuk melihatnya.')
             return
         st.caption(f'{len(records)} pelanggan ditampilkan'+(' · batas 200; gunakan pencarian' if len(records)==200 else ''))
         lookup={c['id']:c for c in records}
@@ -210,6 +217,13 @@ def dashboard_view(secrets):
     if data['stages']:st.bar_chart(data['stages'],x='status',y='count')
 
 
+NAV_ICONS = {
+    'Pelanggan':'group', 'Penawaran':'request_quote', 'Pesanan':'assignment',
+    'Stok':'inventory_2', 'Marketing':'trending_up', 'Pengingat':'notifications',
+    'Dashboard':'dashboard', 'Laporan':'description',
+}
+
+
 def _navigate(section):
     st.session_state['operations-section']=section
 
@@ -232,9 +246,9 @@ def render(secrets):
             st.session_state['operations-section']=sections[0]
         page=st.session_state['operations-section']
         with st.container(key='operations_hub'):
-            with st.container(key='ops_nav'):
+            with st.container(key=f'ops_nav_{len(sections)}'):
                 for col,section in zip(st.columns(len(sections),gap='small'),sections):
-                    col.button(section,key=f'ops-nav:{section}',type='primary' if page==section else 'secondary',
+                    col.button(section,icon=f':material/{NAV_ICONS[section]}:',key=f'ops-nav:{section}',type='primary' if page==section else 'secondary',
                                width='stretch',on_click=_navigate,args=(section,))
             if page=='Pelanggan':customer_view()
             elif page=='Penawaran':quote_view(secrets)

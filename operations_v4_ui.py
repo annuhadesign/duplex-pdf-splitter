@@ -184,10 +184,11 @@ def _stock_form(r,execute,*,adding=False):
 
 
 def stock_view(secrets,execute,nonce):
-    a,b=st.columns([3,1],vertical_alignment='center')
-    a.subheader('Stok bahan produksi')
+    a,b=st.columns([2,1],vertical_alignment='center')
+    a.subheader('Stok bahan produksi',anchor=False)
     if not st.session_state.get('v4-stock-add'):
-        b.button('Tambah bahan',icon=':material/add:',type='primary',width='stretch',key='stock-add',on_click=lambda:st.session_state.update({'v4-stock-add':True}))
+        with b.container(horizontal=True,horizontal_alignment='right'):
+            st.button('Tambah bahan',icon=':material/add:',type='primary',width='content',key='stock-add',on_click=lambda:st.session_state.update({'v4-stock-add':True}))
     st.caption('Kelola persediaan fisik kertas, toner, dan finishing. Mutasi stok tidak mengubah HPP secara otomatis.')
     if st.session_state.get('v4-stock-add'):
         with st.container(key='ops_panel_stock_add'):
