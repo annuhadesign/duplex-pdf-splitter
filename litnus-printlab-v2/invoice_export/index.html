@@ -1,0 +1,21 @@
+<!doctype html><html lang="id"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nota tagihan · Litnus PrintLab</title>
+<style>
+*{box-sizing:border-box}html,body{margin:0;background:#edf5f2;color:#163c37;color-scheme:light;font-family:Arial,sans-serif}
+.controls{padding:12px;display:flex;gap:8px;flex-wrap:wrap;background:#f6fbf9;border:1px solid #c7dcd5;border-radius:12px}
+button{font:600 14px Arial,sans-serif;min-height:44px;padding:10px 16px;background:#087d74;color:white;border:1px solid #087d74;border-radius:9px;cursor:pointer}button:hover{background:#09685f}button:disabled{opacity:.55;cursor:wait}button:focus-visible{outline:3px solid #c99c39;outline-offset:2px}
+#message,#downloadName{font-size:12px;line-height:1.6;overflow-wrap:anywhere;padding:0 12px}#message{min-height:20px;margin:8px 0;color:#3a655b}#message.error{color:#9b3028}#downloadName{margin:0 0 12px;color:#526c64}
+.preview-shell{width:100%;overflow:hidden;border:1px solid #c7dcd5;border-radius:12px;background:white}.preview-scale{transform-origin:top left;width:900px}
+.paper{width:900px;margin:0;background:#fff;color:#163c37;padding:44px 48px;font:15px/1.6 Arial,sans-serif;overflow-wrap:anywhere}
+.paper header{display:flex;align-items:center;justify-content:space-between;border-bottom:3px solid #09847a;padding-bottom:20px;gap:20px}.brand{font-size:29px;font-weight:800;letter-spacing:-1px}.brand span{color:#087e75}.eyebrow{font-size:12px;letter-spacing:1.5px;color:#537369;font-weight:700}
+.document-title{margin:24px 0 12px}.paper h1{font-size:25px;line-height:1.3;margin:0 0 6px}.created{font-size:12px;color:#5b746d}.source{font-size:12px;padding:12px 14px;background:#eef7f3;border-radius:8px;margin-bottom:20px}
+.paper section{margin:0 0 16px}.paper p{margin:4px 0;white-space:pre-wrap}.detail{display:grid;grid-template-columns:195px minmax(0,1fr);gap:18px;padding:3px 0}.detail>span{color:#58716b}.detail>div{white-space:pre-wrap}
+.amount{display:flex;justify-content:space-between;gap:22px;align-items:center;padding:13px 16px;margin:8px 0;background:#e7f4ef;border:1px solid #bdd8cf;border-radius:9px;font-size:18px;font-weight:700}.amount strong{white-space:nowrap}.bank{padding:10px 14px;background:#f4f8f6;border-left:3px solid #087e75;font-size:14px;margin:6px 0}.paper hr{border:0;border-top:1px solid #d5e3dc;margin:14px 0}.paper em{font-size:13px;color:#5a7069}.paper footer{margin-top:26px;border-top:1px solid #d5e3dc;padding-top:16px;color:#60796f;font-size:12px}
+@media(max-width:520px){.controls button{flex:1;padding:10px 8px;font-size:13px}}
+@media print{body{background:white}.controls,#message,#downloadName{display:none}.preview-shell{height:auto!important;border:0;overflow:visible}.preview-scale{transform:none!important;width:100%}.paper{width:100%;padding:0;font-size:11pt}.paper section{break-inside:avoid}}
+</style></head><body>
+<div class="controls"><button id="html" disabled>Unduh HTML</button><button id="png" disabled>Unduh PNG</button><button id="copyImage" disabled>Salin gambar</button></div>
+<p id="message" role="status" aria-live="polite">Menyiapkan nota…</p><p id="downloadName"></p>
+<div class="preview-shell" id="previewShell"><div class="preview-scale" id="previewScale"><article class="paper" id="paper"></article></div></div>
+<script src="html2canvas.min.js"></script><script src="export.js"></script>
+</body></html>
