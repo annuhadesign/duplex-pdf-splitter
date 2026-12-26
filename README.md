@@ -1,3 +1,9 @@
+# Litnus PrintLab — V3 Operasional
+
+Patch V3 dari Litnus PrintLab V2: CRM pelanggan, penawaran resmi PDF/nomor otomatis, persetujuan diskon, pesanan & produksi, pembayaran tercatat, dashboard internal. Lihat **PANDUAN_UPDATE_V3.md** untuk setup, hak akses, QA, dan keterbatasan. Secrets serta seluruh tarif produksi tetap privat. Tidak ada dependency tambahan dari V2.
+
+----
+
 # Litnus PrintLab v2 — update keamanan & katalog produksi
 
 **Pemasangan:** baca [PANDUAN_UPDATE_V2.md](PANDUAN_UPDATE_V2.md) terlebih dahulu. Source terbaru tidak menyediakan tarif HPP atau target margin bawaan. Tarif harus ada di PostgreSQL atau diisi melalui Admin Tarif setelah login Google + PIN.

@@ -39,6 +39,8 @@ from catalog import (SIZE_LABELS, available, package_options, PACK_LEGACY, PACK_
 from hpp_access import identity, hpp_unlocked, lock_hpp, render_hpp_gate, monitor_hpp_access
 from config_migration import merge_seed
 from quote_history import account, save_quote, list_quotes
+from operations import actor as operations_actor
+from operations_ui import render as render_operations, create_from_calculator
 from production_costs_ui import (edit_costs, render_production, render_simulation,
                                  render_content_volume_prices, render_sale_details)
 
@@ -71,11 +73,12 @@ MENU = {
 
 # Keep internal page keys compatible with existing saved drafts.
 MENU = {key: MENU[key] for key in ('Deteksi Warna PDF', 'Kalkulator Cepat', 'Admin Tarif')}
-MENU_LABELS.update({'Deteksi Warna PDF': 'Hitung Harga Cetak', 'Kalkulator Cepat': 'Estimasi Tanpa PDF', 'Riwayat Penawaran': 'Riwayat penawaran'})
+MENU_LABELS.update({'Deteksi Warna PDF': 'Hitung Harga Cetak', 'Kalkulator Cepat': 'Estimasi Tanpa PDF', 'Riwayat Penawaran': 'Riwayat penawaran', 'Operasional': 'Operasional'})
 MENU_HELP.update({
     'Deteksi Warna PDF': 'Unggah PDF dan bandingkan tiga harga sekaligus. Pilih jenis cetak isi di Harga & penawaran; pemilahan otomatis dan manual tersedia di sana.',
     'Kalkulator Cepat': 'Perkirakan harga dari jumlah halaman tanpa mengunggah PDF.',
     'Riwayat Penawaran': 'Penawaran yang disimpan oleh akun Google ini.',
+    'Operasional': 'Pelanggan, penawaran resmi, pesanan dan produksi. Dashboard internal memerlukan PIN.',
 })
 
 
@@ -1146,6 +1149,7 @@ if configured:
 
 logged_in = st.user.get('is_logged_in', False)
 admin = bool(identity(secrets, admin_only=True))
+operations_allowed = bool(operations_actor(secrets))
 if hpp_unlocked(secrets):
     monitor_hpp_access(secrets)
 
@@ -1164,7 +1168,7 @@ if screen == 'Pilah Halaman PDF':
                 st.session_state[destination] = value
     st.session_state['draft:Analisis warna otomatis:print_choice'] = PRINT_CHOICES[2]
     st.session_state['draft:Analisis warna otomatis:split_method'] = SPLIT_CHOICES[1]
-if not logged_in and screen in ('Admin Tarif', 'Riwayat Penawaran'):
+if (not logged_in and screen in ('Admin Tarif', 'Riwayat Penawaran')) or (screen == 'Operasional' and not operations_allowed):
     screen = 'Deteksi Warna PDF'
     st.session_state['workspace'] = screen
 
@@ -1204,6 +1208,8 @@ with st.container(key='mobile_nav'):
     mobile_pages = [('Deteksi Warna PDF','PDF'), ('Kalkulator Cepat','Estimasi')]
     if logged_in:
         mobile_pages.append(('Riwayat Penawaran','Riwayat'))
+    if operations_allowed:
+        mobile_pages.append(('Operasional','Operasi'))
     if admin:
         mobile_pages.append(('Admin Tarif','Admin'))
     mobile_pages.append(('Ganti Sesi','Akun'))
@@ -1227,7 +1233,7 @@ with col_nav:
             nav_admin = st.container(key='nav_admin') if logged_in else None
 
             for page, (method_name, path) in MENU.items():
-                if page == 'Admin Tarif' and not logged_in:
+                if page == 'Admin Tarif' and not admin:
                     continue
                 active = screen == page
                 icon_color = '#ffffff' if active else '#0d7a76'
@@ -1243,6 +1249,9 @@ with col_nav:
                         args=(page,),
                         use_container_width=True,
                     )
+
+            if operations_allowed:
+                nav_menu.button('Operasional',key='btn_operations',on_click=go_to,args=('Operasional',),type='primary' if screen=='Operasional' else 'secondary',use_container_width=True)
 
         with st.container(key='nav_session'):
             with st.container(key='nav_quote'):
@@ -1513,6 +1522,12 @@ with col_main:
         # ==========================================
         # HALAMAN 2: WORKSPACE KALKULATOR & PDF
         # ==========================================
+        if screen == 'Operasional':
+            if not configured:
+                st.info('Hubungkan PostgreSQL untuk operasional.')
+            else:
+                render_operations(secrets)
+            st.stop()
         if screen == 'Riwayat Penawaran':
             st.subheader('Penawaran tersimpan')
             if not account() or not configured:
@@ -1996,6 +2011,13 @@ with col_main:
                                         st.success(f'Penawaran PL-{qid:06d} disimpan untuk akun ini.')
                                     except Exception:
                                         st.warning('Penawaran belum berhasil disimpan.')
+                            if operations_allowed:
+                                official_spec = dict(title=title,size=size,orientation=orientation,paper=paper,
+                                    mode=mode,binding=binding,cover=cover,lamination=lamination,package=package,
+                                    qty=qty,color=color,bw=bw,print_method=selected_route_label(selected_route,job) if selected_route else 'Estimasi manual',
+                                    notes=notes,extra_note=extra_note,shipping_address=address,shipping_vendor=shipping_vendor,service=service)
+                                create_from_calculator(secrets,official_spec,r,version,config['dp'],shipping_fee,
+                                                       extra_fee,payment_scheme,special_discount_pct,method)
                             document_kind = render_text_export(receipt, invoice, safe_filename(title), key=f'documents:{method}')
                             is_invoice = document_kind == 'invoice'
                             st.download_button(
