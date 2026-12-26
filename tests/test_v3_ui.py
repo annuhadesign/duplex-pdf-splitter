@@ -24,16 +24,17 @@ class V3AppTests(unittest.TestCase):
             at.secrets['database']={'url':uri};at.secrets['operations']={'staff_emails':[staff['email']]};at.secrets['admin_emails']=[admin['email']];at.secrets['hpp_access']={'pin_salt':salt,'pin_hash':digest}
             with patch.object(st,'user',staff):
                 at.session_state['workspace']='Operasional';at.run();self.assertFalse(at.exception);self.assertFalse(at.error)
-                at.selectbox(key='crm-select').select(None).run()
+                at.button(key='crm-add').click().run()
                 next(w for w in at.text_input if w.label=='Nama pelanggan *').set_value('AppTest '+uuid.uuid4().hex[:7]);next(w for w in at.button if w.label=='Simpan pelanggan').click().run();self.assertFalse(at.error);self.assertFalse(at.exception)
                 # Actual calculator result and staff forms must render with actual database.
                 at.session_state['workspace']='Kalkulator Cepat';at.run();at.number_input(key='widget:draft:Jumlah halaman saja:bw').set_value(100).run();self.assertFalse(at.error);self.assertFalse(at.exception)
                 self.assertTrue(any(w.label=='Simpan penawaran resmi' for w in at.button))
                 next(w for w in at.button if w.label=='Simpan penawaran resmi').click().run();self.assertFalse(at.error);self.assertFalse(at.exception);self.assertTrue(any('PLQ-' in w.value for w in at.success))
-                at.session_state['workspace']='Operasional';at.run();at.radio(key='operations-section').set_value('Penawaran').run();self.assertFalse(at.error);self.assertFalse(at.exception)
-                self.assertFalse(any(w.label=='PIN HPP' for w in at.text_input))
+                at.session_state['workspace']='Operasional';at.run();at.button(key='ops-nav:Penawaran').click().run();self.assertFalse(at.error);self.assertFalse(at.exception)
+                at.selectbox(key='quote-select').select(at.selectbox(key='quote-select').options[0]).run()
+                self.assertFalse(at.error);self.assertFalse(at.exception);self.assertFalse(any(w.label=='PIN HPP' for w in at.text_input))
             with patch.object(st,'user',admin):
-                at.run();at.radio(key='operations-section').set_value('Dashboard').run();self.assertFalse(at.error);self.assertFalse(at.exception)
+                at.run();at.button(key='ops-nav:Dashboard').click().run();self.assertFalse(at.error);self.assertFalse(at.exception)
                 self.assertFalse(any('HPP cetak snapshot'==w.label for w in at.metric))
                 next(w for w in at.text_input if w.label=='PIN HPP').set_value('834921');next(w for w in at.button if w.label=='Buka akses HPP').click().run();self.assertFalse(at.error);self.assertFalse(at.exception)
                 self.assertTrue(any('HPP cetak snapshot'==w.label for w in at.metric))

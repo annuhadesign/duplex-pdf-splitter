@@ -1212,6 +1212,8 @@ st.markdown("""
  .st-key-nav_quote,.top-icon-btn{display:none!important}
 }
 </style>""", unsafe_allow_html=True)
+if screen == 'Operasional':
+    st.markdown('<style>'+ (Path(__file__).resolve().parent/'operations_theme.css').read_text(encoding='utf-8') +'</style>',unsafe_allow_html=True)
 with st.container(key='mobile_nav'):
     mobile_pages = [('Deteksi Warna PDF','PDF'), ('Kalkulator Cepat','Estimasi')]
     if logged_in:
@@ -1262,8 +1264,9 @@ with col_nav:
                 nav_menu.button('Operasional',key='btn_operations',on_click=go_to,args=('Operasional',),type='primary' if screen=='Operasional' else 'secondary',use_container_width=True)
 
         with st.container(key='nav_session'):
-            with st.container(key='nav_quote'):
-                render_quote_card(screen, compact=True)
+            if screen != 'Operasional':
+                with st.container(key='nav_quote'):
+                    render_quote_card(screen, compact=True)
             if logged_in:
                 st.button('Riwayat penawaran', key='btn_history', on_click=go_to, args=('Riwayat Penawaran',), use_container_width=True)
             sess_active = screen == 'Ganti Sesi'
@@ -1284,21 +1287,30 @@ with col_main:
         search_svg = icon_svg('<circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/>', '#0d7a76', 20)
         bell_svg = icon_svg('<path d="M18 8A6 6 0 0 0 6 8c0 7-3 9-3 9h18s-3-2-3-9"/><path d="M13.73 21a2 2 0 0 1-3.46 0"/>', '#0d7a76', 20)
 
-        st.markdown(
-            f'<div class="topbar-wrap">'
-            f'<div>'
-            f'<div class="welcome-text">Welcome back, {html.escape(user_full_name)} 👋</div>'
-            f'<div class="page-title-line"><h1 class="page-main-title">{MENU_LABELS.get(screen, screen)}</h1>{info_html(screen)}</div>'
-            f'</div>'
-            f'<div class="user-profile-bar">'
-            f'<div class="user-chip">'
-            f'<div class="user-avatar">{html.escape(initials)}</div>'
-            f'<span class="user-name">{html.escape(user_full_name)}</span>'
-            f'</div>'
-            f'</div>'
-            f'</div>',
-            unsafe_allow_html=True,
-        )
+        if screen == 'Operasional':
+            st.markdown(
+                f'<div class="ops-topbar"><div><div class="ops-mobile-brand">Litnus PrintLab</div>'
+                f'<div class="ops-workspace-label">Operasional</div></div>'
+                f'<div class="user-chip"><div class="user-avatar">{html.escape(initials)}</div>'
+                f'<span class="user-name">{html.escape(user_full_name)}</span></div></div>',
+                unsafe_allow_html=True,
+            )
+        else:
+            st.markdown(
+                f'<div class="topbar-wrap">'
+                f'<div>'
+                f'<div class="welcome-text">Welcome back, {html.escape(user_full_name)} 👋</div>'
+                f'<div class="page-title-line"><h1 class="page-main-title">{MENU_LABELS.get(screen, screen)}</h1>{info_html(screen)}</div>'
+                f'</div>'
+                f'<div class="user-profile-bar">'
+                f'<div class="user-chip">'
+                f'<div class="user-avatar">{html.escape(initials)}</div>'
+                f'<span class="user-name">{html.escape(user_full_name)}</span>'
+                f'</div>'
+                f'</div>'
+                f'</div>',
+                unsafe_allow_html=True,
+            )
 
         # ==========================================
         # HALAMAN 0: KELUAR / GANTI SESI

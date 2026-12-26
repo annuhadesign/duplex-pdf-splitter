@@ -89,12 +89,15 @@ class V4PostgresTests(unittest.TestCase):
         with self.as_role('p'):
             sid=v4.save_stock('Kertas uji '+uuid.uuid4().hex[:8],'Kertas isi','rim',2)
             r=next(x for x in v4.stock_list() if x['id']==sid);self.assertEqual(r['balance'],0)
+            self.assertTrue(any(x['id']==sid for x in v4.stock_list(category='Kertas isi',status='Stok habis')))
+            self.assertGreaterEqual(v4.stock_summary()['empty'],1)
+            self.assertFalse(any(x['id']==sid for x in v4.stock_list(category='Toner')))
             n=uuid.uuid4().hex;mid=v4.stock_move(sid,r['version'],5,'Masuk','stok awal',None,n)
             self.assertEqual(mid,v4.stock_move(sid,r['version'],5,'Masuk','stok awal',None,n))
             r=next(x for x in v4.stock_list() if x['id']==sid)
             with self.assertRaises(ValueError):v4.stock_move(sid,r['version'],6,'Keluar','test',i,uuid.uuid4().hex)
             v4.stock_move(sid,r['version'],4,'Keluar','pakai',i,uuid.uuid4().hex)
-            r=next(x for x in v4.stock_list() if x['id']==sid);self.assertEqual(r['balance'],1);self.assertTrue(any(x['id']==sid for x in v4.alerts()['low']));self.assertFalse(v4.alerts()['unpaid'])
+            r=next(x for x in v4.stock_list() if x['id']==sid);self.assertEqual(r['balance'],1);self.assertGreaterEqual(v4.stock_summary()['low'],1);self.assertTrue(any(x['id']==sid for x in v4.stock_list(status='Stok rendah')));self.assertTrue(any(x['id']==sid for x in v4.alerts()['low']));self.assertFalse(v4.alerts()['unpaid'])
             with self.assertRaises(ValueError):v4.archive_stock(sid,r['version'],False)
         with self.as_role('m'):self.assertTrue(any(x['id']==i for x in v4.alerts()['unpaid']))
     def test_reports_pdf_and_backup(self):

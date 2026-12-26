@@ -65,51 +65,98 @@ def create_from_calculator(secrets,spec,result,version,dp_percent,shipping_fee,e
                 st.success(f'{number(i,"PLQ")} dibuat. Buka Operasional → Penawaran untuk melihat status dan unduh PDF.')
 
 
+def _customer_form(c,adding=False):
+    cid=c.get('id')
+    with st.form(f'crm-form:{cid}:{c.get("version",0)}'):
+        a,b=st.columns(2)
+        name=a.text_input('Nama pelanggan *',c.get('name',''),max_chars=150,placeholder='Nama lengkap')
+        company=b.text_input('Instansi / penerbit',c.get('company',''),max_chars=150)
+        phone=a.text_input('Telepon / WhatsApp',c.get('phone',''),max_chars=50)
+        email=b.text_input('Email',c.get('email',''),max_chars=160)
+        address=st.text_area('Alamat',c.get('address',''),max_chars=700)
+        notes=st.text_area('Catatan internal pelanggan',c.get('notes',''),max_chars=1000)
+        submit=st.form_submit_button('Simpan pelanggan' if adding else 'Simpan perubahan pelanggan',type='primary',width='stretch')
+    if submit:
+        saved=execute(lambda:op.save_customer(dict(name=name,company=company,phone=phone,email=email,address=address,notes=notes),cid,c.get('version')),'Pelanggan tersimpan.',rerun=False)
+        if saved is not None:
+            if adding:
+                st.session_state['crm-add-mode']=False
+                st.session_state.pop('crm-search',None)
+                st.session_state.pop('crm-archived',None)
+                st.session_state['crm-select']=saved
+            st.session_state['operations_flash']='Pelanggan tersimpan.'
+            st.rerun()
+
+
 def customer_view():
-    st.subheader('Pelanggan')
-    search=st.text_input('Cari nama, instansi, telepon atau email',key='crm-search',max_chars=200)
-    archived=st.checkbox('Sertakan pelanggan diarsipkan',key='crm-archived')
-    records=op.customers(search,archived)
-    st.caption(f'{len(records)} data ditampilkan (maksimum 200; gunakan pencarian).')
-    lookup={c['id']:c for c in records}
-    cid=st.selectbox('Pilih pelanggan atau tambah baru',[None]+list(lookup),format_func=lambda i:'＋ Tambah pelanggan baru' if i is None else customer_label(lookup[i])+(' · arsip' if not lookup[i]['active'] else ''),key='crm-select')
-    c=lookup.get(cid,{})
-    if not c or c['active']:
-        with st.form(f'crm-form:{cid}:{c.get("version",0)}'):
-            a,b=st.columns(2)
-            name=a.text_input('Nama pelanggan *',c.get('name',''),max_chars=150)
-            company=b.text_input('Instansi / penerbit',c.get('company',''),max_chars=150)
-            phone=a.text_input('Telepon / WhatsApp',c.get('phone',''),max_chars=50)
-            email=b.text_input('Email',c.get('email',''),max_chars=160)
-            address=st.text_area('Alamat',c.get('address',''),max_chars=700)
-            notes=st.text_area('Catatan internal pelanggan',c.get('notes',''),max_chars=1000)
-            submit=st.form_submit_button('Simpan pelanggan',type='primary',use_container_width=True)
-        if submit:
-            execute(lambda:op.save_customer(dict(name=name,company=company,phone=phone,email=email,address=address,notes=notes),cid,c.get('version')),'Pelanggan tersimpan.')
-    if c:
+    a,b=st.columns([3,1],vertical_alignment='center')
+    a.subheader('Pelanggan')
+    if not st.session_state.get('crm-add-mode'):
+        b.button('Tambah pelanggan',icon=':material/add:',type='primary',width='stretch',key='crm-add',on_click=lambda:st.session_state.update({'crm-add-mode':True}))
+    if st.session_state.get('crm-add-mode'):
+        with st.container(key='ops_panel_crm_add'):
+            st.markdown('**Tambah pelanggan baru**')
+            _customer_form({},adding=True)
+            st.button('Batal / kembali ke daftar',key='crm-add-cancel',width='stretch',on_click=lambda:st.session_state.update({'crm-add-mode':False}))
+        return
+    with st.container(key='ops_panel_customers'):
+        search=st.text_input('Cari pelanggan',key='crm-search',max_chars=200,placeholder='Nama, instansi, telepon, atau email')
+        archived=st.checkbox('Sertakan pelanggan diarsipkan',key='crm-archived')
+        records=op.customers(search,archived)
+        if not records:
+            st.info('Tidak ada pelanggan yang sesuai dengan pencarian.' if search else 'Belum ada pelanggan yang ditampilkan. Gunakan tombol Tambah pelanggan.')
+            return
+        st.caption(f'{len(records)} pelanggan ditampilkan'+(' · batas 200; gunakan pencarian' if len(records)==200 else ''))
+        lookup={c['id']:c for c in records}
+        st.dataframe([{'Nama':c['name'],'Instansi':c['company'],'Telepon':c['phone'],'Email':c['email'],'Status':'Aktif' if c['active'] else 'Arsip'} for c in records],hide_index=True,width='stretch',height=min(350,38+35*len(records)))
+        if st.session_state.get('crm-select') not in lookup:st.session_state.pop('crm-select',None)
+        cid=st.selectbox('Kelola pelanggan',list(lookup),index=None,placeholder='Pilih pelanggan untuk melihat detail',format_func=lambda i:customer_label(lookup[i])+(' · arsip' if not lookup[i]['active'] else ''),key='crm-select')
+    if cid is None:return
+    c=lookup[cid]
+    with st.container(key='ops_panel_crm_detail'):
+        st.subheader(c['name'],anchor=False)
+        st.caption(customer_label(c)+(' · Aktif' if c['active'] else ' · Diarsipkan'))
+        if c['active']:
+            st.button('Gunakan pelanggan di kalkulator manual',key=f'crm-draft:{cid}',type='primary',width='stretch',on_click=_customer_to_calculator,args=(c,))
+            with st.expander('Edit informasi pelanggan'):_customer_form(c)
         with st.expander('Riwayat penawaran & pesanan pelanggan'):
             records=op.customer_history(cid)
             if not records:st.caption('Belum ada riwayat penawaran resmi.')
-            else:st.dataframe([{'Penawaran':number(r['quote_id'],'PLQ'),'Judul':r['title'],'Status penawaran':r['quote_status'],'Harga':rupiah(r['total']) if r['total'] is not None else 'Menunggu','Pesanan':number(r['order_id'],'PLO') if r['order_id'] else '—','Status produksi':r['order_status'] or '—'} for r in records],hide_index=True,use_container_width=True)
-        st.caption('Arsip tidak menghapus riwayat penawaran dan pesanan.')
-        if st.button('Arsipkan pelanggan' if c['active'] else 'Aktifkan kembali pelanggan',key=f'crm-archive:{cid}:{c["version"]}'):
-            execute(lambda:op.set_customer_active(cid,c['version'],not c['active']),'Status pelanggan diperbarui.')
-        if st.button('Gunakan pelanggan di kalkulator manual',key=f'crm-draft:{cid}',disabled=not c['active']):
-            for field,value in [('customer',c['name']),('shipping_address',c['address'])]:
-                k=f'draft:Jumlah halaman saja:{field}';st.session_state[k]=value;st.session_state.pop(f'widget:{k}',None)
-            st.session_state['workspace']='Kalkulator Cepat';st.rerun()
+            else:st.dataframe([{'Penawaran':number(r['quote_id'],'PLQ'),'Judul':r['title'],'Status penawaran':r['quote_status'],'Harga':rupiah(r['total']) if r['total'] is not None else 'Menunggu','Pesanan':number(r['order_id'],'PLO') if r['order_id'] else '—','Status produksi':r['order_status'] or '—'} for r in records],hide_index=True,width='stretch')
+        with st.expander('Pengaturan arsip'):
+            st.caption('Arsip tidak menghapus riwayat penawaran dan pesanan.')
+            with st.form(f'crm-archive:{cid}:{c["version"]}',border=False):
+                confirmed=st.checkbox('Saya mengonfirmasi perubahan status pelanggan.')
+                submit=st.form_submit_button('Arsipkan pelanggan' if c['active'] else 'Aktifkan kembali pelanggan',width='stretch')
+            if submit:
+                if confirmed:execute(lambda:op.set_customer_active(cid,c['version'],not c['active']),'Status pelanggan diperbarui.')
+                else:st.warning('Centang konfirmasi terlebih dahulu.')
+
+
+def _customer_to_calculator(c):
+    for field,value in [('customer',c['name']),('shipping_address',c['address'])]:
+        k=f'draft:Jumlah halaman saja:{field}';st.session_state[k]=value;st.session_state.pop(f'widget:{k}',None)
+    st.session_state['workspace']='Kalkulator Cepat'
 
 
 def quote_view(secrets):
     st.subheader('Penawaran resmi')
-    a,b=st.columns([1.4,1]);search=a.text_input('Cari judul, pelanggan, atau nomor',max_chars=200,key='quote-search')
-    status=b.selectbox('Status',['Semua','Menunggu persetujuan','Disetujui','Ditolak','Dipesan'],key='quote-status')
-    records=op.quotes(status,search)
-    if not records:
-        st.info('Belum ada penawaran. Gunakan kalkulator → Estimasi & nota → Buat penawaran resmi.');return
-    lookup={q['id']:q for q in records}
-    i=st.selectbox('Pilih penawaran',list(lookup),format_func=lambda i:f'{number(i,"PLQ")} · {lookup[i]["spec"]["title"]} · {lookup[i]["status"]}',key='quote-select')
+    with st.container(key='ops_panel_quotes'):
+        a,b=st.columns([1.4,1]);search=a.text_input('Cari penawaran',max_chars=200,key='quote-search',placeholder='Judul, pelanggan atau nomor PLQ')
+        status=b.selectbox('Status',['Semua','Menunggu persetujuan','Disetujui','Ditolak','Dipesan'],key='quote-status')
+        records=op.quotes(status,search)
+        if not records:
+            st.info('Tidak ada penawaran yang sesuai filter.' if search or status!='Semua' else 'Belum ada penawaran. Buat penawaran resmi dari kalkulator.')
+            return
+        lookup={q['id']:q for q in records}
+        st.caption(f'{len(records)} penawaran ditampilkan'+(' · batas 150; gunakan filter' if len(records)==150 else ''))
+        st.dataframe([{'Nomor':number(q['id'],'PLQ'),'Judul':q['spec']['title'],'Pelanggan':q['customer']['name'],'Status':q['status'],'Total':rupiah(q['total']) if q['total'] is not None else 'Menunggu','Berlaku sampai':q['valid_until']} for q in records],
+                     hide_index=True,width='stretch',height=min(310,38+35*len(records)))
+        if st.session_state.get('quote-select') not in lookup:st.session_state.pop('quote-select',None)
+        i=st.selectbox('Detail penawaran',list(lookup),index=None,placeholder='Pilih penawaran untuk melihat detail',format_func=lambda i:f'{number(i,"PLQ")} · {lookup[i]["spec"]["title"]} · {lookup[i]["status"]}',key='quote-select')
+    if i is None:return
     q=lookup[i];spec=q['spec'];is_expired=expired(q['valid_until'])
+    st.subheader(f'{number(i,"PLQ")}',anchor=False)
     st.caption(f'{q["status"]} · berlaku sampai {q["valid_until"].strftime("%d/%m/%Y")} · versi tarif {q["tariff_version"]}')
     st.write('**Pelanggan:**',q['customer']['name']);st.write('**Judul:**',spec['title']);st.write(' · '.join(str(spec[k]) for k in ('size','paper','mode','binding','cover','lamination') if spec.get(k)))
     a,b,c=st.columns(3);a.metric('Jumlah',f'{q["qty"]} eks');b.metric('Harga per eks',rupiah(q['unit'] if q['unit'] is not None else q['base_unit']));c.metric('Total penawaran','Menunggu' if q['total'] is None else rupiah(q['total']))
@@ -163,6 +210,10 @@ def dashboard_view(secrets):
     if data['stages']:st.bar_chart(data['stages'],x='status',y='count')
 
 
+def _navigate(section):
+    st.session_state['operations-section']=section
+
+
 def render(secrets):
     rs=roles(secrets)
     if not rs:st.info('Operasional hanya untuk akun Google staf/admin yang diizinkan.');return
@@ -176,9 +227,15 @@ def render(secrets):
         if 'marketing' in rs:sections.append('Marketing')
         sections.append('Pengingat')
         if 'admin' in rs:sections.extend(('Dashboard','Laporan'))
-        if st.session_state.get('operations-section') not in sections:st.session_state.pop('operations-section',None)
+        # Native, keyboard-focusable navigation; only the selected page is executed.
+        if st.session_state.get('operations-section') not in sections:
+            st.session_state['operations-section']=sections[0]
+        page=st.session_state['operations-section']
         with st.container(key='operations_hub'):
-            page=st.radio('Menu operasional',sections,horizontal=True,key='operations-section')
+            with st.container(key='ops_nav'):
+                for col,section in zip(st.columns(len(sections),gap='small'),sections):
+                    col.button(section,key=f'ops-nav:{section}',type='primary' if page==section else 'secondary',
+                               width='stretch',on_click=_navigate,args=(section,))
             if page=='Pelanggan':customer_view()
             elif page=='Penawaran':quote_view(secrets)
             elif page=='Pesanan':order_view_v4(secrets,execute,nonce)

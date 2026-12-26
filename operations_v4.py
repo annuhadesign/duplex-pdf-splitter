@@ -88,12 +88,37 @@ def stock_qty(value):
     return n
 
 
-def stock_list(search='',archived=False):
-    op.require(permission='production');s='%'+text(search,'Pencarian',200).lower()+'%'
+STOCK_STATUSES=('Semua','Tersedia','Stok rendah','Stok habis','Diarsipkan')
+
+
+def stock_summary():
+    """Counts across all active materials, not limited to search results."""
+    op.require(permission='production')
     with settings.connect() as c,c.cursor(row_factory=dict_row) as cur:
-        return cur.execute('''SELECT i.*,COALESCE(m.balance,0) balance FROM litnus_v4_stock i
+        return cur.execute("""SELECT count(*) AS active,
+            count(*) FILTER(WHERE COALESCE(m.balance,0)=0) AS empty,
+            count(*) FILTER(WHERE COALESCE(m.balance,0)>0 AND m.balance<=i.minimum) AS low
+            FROM litnus_v4_stock i LEFT JOIN LATERAL(
+            SELECT sum(delta) balance FROM litnus_v4_stock_moves WHERE item_id=i.id
+            )m ON true WHERE i.active""").fetchone()
+
+
+def stock_list(search='',archived=False,category=None,status='Semua'):
+    op.require(permission='production');s='%'+text(search,'Pencarian',200).lower()+'%'
+    if category is not None and category not in CATEGORIES:raise ValueError('Kategori tidak dikenali.')
+    if status not in STOCK_STATUSES:raise ValueError('Status stok tidak dikenali.')
+    with settings.connect() as c,c.cursor(row_factory=dict_row) as cur:
+        return cur.execute("""SELECT i.*,COALESCE(m.balance,0) balance FROM litnus_v4_stock i
           LEFT JOIN LATERAL(SELECT sum(delta) balance FROM litnus_v4_stock_moves WHERE item_id=i.id)m ON true
-          WHERE (%s OR active) AND lower(name) LIKE %s ORDER BY name,id LIMIT 500''',(archived,s)).fetchall()
+          WHERE (%s OR i.active) AND (lower(i.name) LIKE %s OR lower(i.unit) LIKE %s)
+            AND (%s::text IS NULL OR i.category=%s)
+            AND CASE %s
+              WHEN 'Tersedia' THEN i.active AND COALESCE(m.balance,0)>i.minimum
+              WHEN 'Stok rendah' THEN i.active AND COALESCE(m.balance,0)>0 AND m.balance<=i.minimum
+              WHEN 'Stok habis' THEN i.active AND COALESCE(m.balance,0)=0
+              WHEN 'Diarsipkan' THEN NOT i.active
+              ELSE true END
+          ORDER BY i.active DESC,i.name,i.id LIMIT 500""",(archived or status=='Diarsipkan',s,s,category,category,status)).fetchall()
 
 
 def save_stock(name,category,unit,minimum,item_id=None,version=None):
