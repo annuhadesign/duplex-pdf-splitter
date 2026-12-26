@@ -46,12 +46,12 @@ def info_html(screen):
             f'aria-describedby="mode-tip">i</button><span class="tip" role="tooltip" id="mode-tip">{text}</span></span>')
 
 
-@st.cache_data(show_spinner=False, max_entries=6)
+@st.cache_data(show_spinner=False, max_entries=6, scope="session", ttl=600)
 def inspect_cached(data):
     return inspect_pdf(data)
 
 
-@st.cache_data(show_spinner=False, max_entries=12)
+@st.cache_data(show_spinner=False, max_entries=12, scope="session", ttl=600)
 def page_preview(data, number):
     with fitz.open(stream=data, filetype='pdf') as doc:
         page = doc[number - 1]

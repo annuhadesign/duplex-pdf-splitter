@@ -4,64 +4,96 @@ import streamlit as st
 from decimal import Decimal
 from print_documents import with_special_discount
 from engine import format_rupiah as rp
-from production_costs import (COST_KEY, PAPERS, PAPER_COSTS, PAGE_SIZES, A3_AREA, get_costs,
-                              calculate_production, size_family, COVERAGE_LEVELS)
+from production_costs import COST_KEY, PAGE_SIZES, get_costs, calculate_production, size_family, COVERAGE_LEVELS
+from catalog import (SIZE_LABELS, available, package_options, PACK_LEGACY, PACK_DETAIL,
+                     LEGACY_BINDINGS, NONE_LAMINATION, optional_amount)
+import pandas as pd
+
+
+def _number(value):
+    return None if value is None or pd.isna(value) else int(value) if float(value).is_integer() else float(value)
+
+
+def _edit_catalog(entries, group, key):
+    """Matrix per size. Rename/add new labels; removed rows are kept inactive."""
+    fields = [('rates', 'HPP')]
+    if group == 'covers':
+        fields.append(('print_rates', 'Cetak cover'))
+    if group == 'bindings':
+        fields.append(('sale_overrides', 'Jual khusus jilid'))
+    names = {f'{label} {size}': (field, size) for field, label in fields for size in PAGE_SIZES}
+    rows = [{'Nama': name, 'Aktif': row['active'],
+             **{col: row.get(field, {}).get(size) for col, (field, size) in names.items()}}
+            for name, row in entries.items()]
+    df = pd.DataFrame(rows, columns=['Nama', 'Aktif', *names])
+    df['Nama'] = df['Nama'].astype('string')
+    df['Aktif'] = df['Aktif'].astype('boolean')
+    for col in names:
+        df[col] = pd.to_numeric(df[col], errors='coerce').astype('Float64')
+    cols = {'Nama': st.column_config.TextColumn('Nama bahan/jilid', required=True, max_chars=100),
+            'Aktif': st.column_config.CheckboxColumn('Aktif', default=False)}
+    cols.update({col: st.column_config.NumberColumn(col + ' (Rp)', min_value=0, step=1, format='%d')
+                 for col in names})
+    edited = st.data_editor(df, num_rows='dynamic', hide_index=True, key=key, use_container_width=True,
+                            column_config=cols)
+    out = {}
+    for row in edited.to_dict('records'):
+        name = row['Nama']
+        if pd.isna(name) or not str(name).strip():
+            if (not pd.isna(row['Aktif']) and row['Aktif']) or any(not pd.isna(row[c]) for c in names):
+                raise ValueError('Nama bahan wajib diisi.')
+            continue
+        name = str(name).strip()
+        if name.casefold() in {n.casefold() for n in out}:
+            raise ValueError('Nama bahan tidak boleh duplikat.')
+        item = {'active': bool(row['Aktif']) if not pd.isna(row['Aktif']) else False}
+        for col, (field, size) in names.items():
+            val = _number(row[col])
+            optional_amount(val, col)
+            item.setdefault(field, {})[size] = val
+        out[name] = item
+    # Deletion = archive/inactivate; never lose previously entered rates.
+    for name, item in entries.items():
+        if name not in out and name.casefold() not in {n.casefold() for n in out}:
+            out[name] = dict(item, active=False)
+    return out
 
 
 def edit_costs(config, version):
     costs = get_costs(config)
-    st.subheader('3. Biaya Produksi — Toner, Kertas & Finishing')
-    st.caption('HPP untuk menghitung biaya produksi. Harga jual dihitung dari HPP ini dan target margin sesuai metode cetak.')
-    st.markdown('**A. HPP toner — tidak termasuk kertas**')
+    st.subheader('3. Master bahan & HPP produksi')
+    st.caption('Kosong = tidak tersedia. Nol hanya jika memang tanpa biaya. Geser tabel untuk ukuran lainnya.')
     a, b = st.columns(2)
-    costs['toner_a3_100'] = a.number_input(
-        'Toner warna / sisi A3 / cakupan 100% (Rp)', min_value=0.0,
-        value=float(costs['toner_a3_100']), step=1.0, key=f'hpp-a3-toner:{version}',
-        help='Acuan Rp491 untuk satu sisi A3 297 × 420 mm. Ini biaya toner, bukan harga jual dan bukan A3+.',
-    )
-    costs['bw_toner_per_page'] = b.number_input(
-        'Toner BW / halaman semua ukuran (Rp)', min_value=0.0,
-        value=float(costs['bw_toner_per_page']), step=1.0, key=f'hpp-bw-toner:{version}',
-        help='Acuan lama Rp25 per halaman; tidak dikalikan persentase cakupan.',
-    )
-    costs = get_costs({COST_KEY: costs})
-    toner_rows = []
-    for size, (width, height) in PAGE_SIZES.items():
-        rate = costs['rates'][size][PAPERS[0]]
-        toner_rows.append({'Ukuran': size, 'Dimensi (mm)': f'{width} × {height}',
-                           'Luas dibanding A3 (%)': round(width * height / A3_AREA * 100, 4),
-                           'HPP toner BW / hlm (Rp)': rate['bw_toner'],
-                           'HPP toner warna 100% / hlm (Rp)': rate['coverage_toner_100']})
-    st.dataframe(toner_rows, hide_index=True, use_container_width=True,
-                 column_config={
-                     'HPP toner BW / hlm (Rp)': st.column_config.NumberColumn(format='%.2f'),
-                     'HPP toner warna 100% / hlm (Rp)': st.column_config.NumberColumn(format='%.2f'),
-                 })
-    st.caption('Toner warna 100% per halaman = acuan toner A3 × luas ukuran jadi ÷ luas A3. '
-               'Toner perhitungan = tarif tersebut × level cakupan nonputih per halaman. '
-               'Level dibulatkan ke atas: 20%, 40%, 60%, 80%, 100%; 0% tetap 0%. Contoh 4% memakai level 20% (faktor 0,20). '
-               'Pembagian ini memakai luas, bukan jumlah halaman dalam susunan 2-up/4-up. Acuan ukuran jadi belum menambah luas bleed.')
-    st.markdown('**B. HPP kertas — terpisah dari toner**')
-    paper_rows = [{'Ukuran': size, 'Kertas': paper, 'HPP kertas / hlm (Rp)': costs['rates'][size][paper]['paper']}
-                  for size in PAPER_COSTS for paper in PAPERS]
-    edited = st.data_editor(
-        paper_rows, key=f'hpp-paper-v3:{version}', hide_index=True, use_container_width=True,
-        disabled=['Ukuran', 'Kertas'], num_rows='fixed',
-        column_config={'HPP kertas / hlm (Rp)': st.column_config.NumberColumn(
-            min_value=0, step=1, format='%d', required=True)},
-    )
-    for row in edited:
-        costs['rates'][row['Ukuran']][row['Kertas']]['paper'] = row['HPP kertas / hlm (Rp)']
-    st.caption('Biaya kertas per halaman mengikuti acuan produksi yang sudah disimpan. '
-               'Biaya ini tidak dikalikan cakupan toner. Kertas dan toner dijumlahkan sebelum target margin diterapkan.')
-    st.markdown('**C. HPP finishing & operasional**')
-    costs['finishing'] = st.number_input(
-        'HPP finishing + operasional / eks (Rp)', min_value=0,
-        value=int(costs['finishing']), step=500, key=f'hpp-finishing:{version}',
-    )
-    st.caption('HPP isi = kertas + toner. Finishing ditambahkan sekali per eksemplar. '
-               'Laba = pendapatan cetak setelah diskon − HPP; margin = laba ÷ pendapatan cetak × 100%.')
-    return costs
+    def numeric(value):
+        return float(value) if value is not None else None
+    costs['toner_a3_100'] = a.number_input('HPP toner warna / sisi A3 / cakupan 100% (Rp)', min_value=0.0,
+                           value=numeric(costs['toner_a3_100']), step=1.0, key=f'toner-color:{version}')
+    costs['bw_toner_per_page'] = b.number_input('HPP toner BW / halaman (Rp)', min_value=0.0,
+                           value=numeric(costs['bw_toner_per_page']), step=1.0, key=f'toner-bw:{version}')
+    st.caption('Cakupan warna tetap memakai luas A3 dan level per halaman 20%, 40%, 60%, 80%, 100%; 0% tetap nol.')
+    tabs = st.tabs(['Kertas isi', 'Kertas cover', 'Laminasi', 'Penjilidan', 'Paket lama'])
+    captions = {
+        'papers': 'HPP per halaman (bukan per lembar fisik), mengikuti konvensi kalkulator lama.',
+        'covers': 'HPP bahan cover dan HPP cetak cover per eksemplar, termasuk kebutuhan bahan sesuai ukuran jadi.',
+        'laminations': 'HPP laminasi per eksemplar. Pilihan tanpa laminasi sudah tersedia otomatis.',
+        'bindings': 'HPP jilid & operasional per eks (termasuk karton/endpaper hardcover jika diperlukan). '
+                    'Jual khusus jilid opsional, bukan harga seluruh buku; kosong = hitung otomatis sesuai margin.',
+    }
+    catalog = costs['catalog']
+    for tab, group in zip(tabs[:4], captions):
+        with tab:
+            st.caption(captions[group])
+            st.caption('Tambah baris dengan +. Nonaktifkan bahan yang tidak dijual; tarif lama tetap tersimpan.')
+            catalog[group] = _edit_catalog(catalog[group], group, f'catalog:{group}:{version}')
+    with tabs[4]:
+        costs['legacy_enabled'] = st.checkbox('Pertahankan pilihan paket finishing lama',
+                                             value=costs['legacy_enabled'], key=f'legacy-enabled:{version}')
+        costs['finishing'] = st.number_input('HPP paket finishing lama per eks (Rp)', min_value=0,
+                        value=int(costs['finishing']) if costs['finishing'] is not None else None,
+                        step=500, key=f'legacy-cost:{version}')
+        st.info('Paket lama mencakup finishing gabungan sebagaimana perhitungan sebelumnya. '
+                'Untuk merinci cover/laminasi/jilid, pilih paket terpisah; biaya lama tidak dijumlahkan lagi.')
+    return get_costs({COST_KEY: costs})
 
 
 def detailed_rupiah(value):
@@ -82,8 +114,7 @@ def page_cost_breakdown(config, size, paper, total_pages, hpp, result):
     pages = Decimal(str(total_pages))
     rate = get_costs(config)['rates'][size_family(size)][paper]
     paper_cost = Decimal(str(rate['paper'])) * pages
-    finish_cost = sum((Decimal(str(row['unit'])) for row in hpp['rows']
-                       if row['label'] == 'Finishing + operasional'), Decimal(0))
+    finish_cost = Decimal(str(hpp['finishing_cost']))
     book_cost = Decimal(str(hpp['unit_cost']))
     content_cost = book_cost - finish_cost
     toner_cost = content_cost - paper_cost
@@ -129,7 +160,7 @@ def render_sale_details(result, qty):
     st.markdown('**Rincian Harga Jual Cetak**')
     components = [
         ('Cetak isi sebelum diskon', result['content_price']),
-        ('Finishing / penjilidan sebelum diskon', result['finishing']),
+        *[(row['label'] + ' (jual)', row['sale']) for row in result.get('finishing_sale_parts', [])],
         ('Pembulatan harga normal', result['rounding_unit']),
         ('Harga normal', result['unit_normal']),
         ('Potongan diskon oplah', -result['volume_discount_unit']),
@@ -185,7 +216,7 @@ def render_content_volume_prices(result, total_pages, dp_percent):
         st.info('Sebagian diskon oplah dibatasi harga minimum aman; tabel memakai potongan aktual yang diizinkan.')
 
 
-def render_production(config, size, paper, qty, color, bw, result, *, show_title=True, page_coverage=None, color_pages=None):
+def render_production(config, size, paper, qty, color, bw, result, *, show_title=True, show_sale_details=True, page_coverage=None, color_pages=None):
     if show_title:
         st.subheader('HPP & Laba Cetak')
     st.caption(f'Rincian biaya produksi · {size} · {paper} · {qty:,} eks'.replace(',', '.'))
@@ -197,13 +228,15 @@ def render_production(config, size, paper, qty, color, bw, result, *, show_title
         st.caption('Pendapatan memakai subtotal cetak setelah diskon. Toner BW memakai tarif tetap; toner warna tanpa data cakupan diasumsikan 100% luas halaman.')
     try:
         hpp = calculate_production(config, size, paper, qty, color, bw,
-                                   result.get('subtotal', result['total']), page_coverage=page_coverage, color_pages=color_pages)
+                                   result.get('subtotal', result['total']), page_coverage=page_coverage, color_pages=color_pages,
+                                   binding=result.get('binding', 'Soft Cover'), cover=result.get('cover'), lamination=result.get('lamination'))
     except ValueError as exc:
         st.error(f'HPP belum dapat dihitung: {exc}')
         return
 
     render_page_cost_details(config, size, paper, color + bw, hpp, result)
-    render_sale_details(result, qty)
+    if show_sale_details:
+        render_sale_details(result, qty)
 
     if page_coverage is not None and hpp['coverage_rate'] is not None and hpp['c70_pages']:
         rate_text = f"{hpp['coverage_rate']:,.2f}".replace(',', '_').replace('.', ',').replace('_', '.')
@@ -277,13 +310,23 @@ def render_production(config, size, paper, qty, color, bw, result, *, show_title
 def render_simulation(draft, calculate):
     st.markdown('**Simulasi HPP & laba sebelum disimpan**')
     a, b = st.columns(2)
-    sizes = list(draft['prices'])
+    costs = get_costs(draft)
+    sizes = [size for size in SIZE_LABELS if available(costs, 'papers', size) and package_options(costs, size)]
+    if not sizes:
+        st.info('Lengkapi tarif bahan sebelum simulasi.')
+        return
     size = a.selectbox('Ukuran simulasi', sizes, key='hpp-sim-size')
-    paper = b.selectbox('Kertas simulasi', list(PAPERS), key='hpp-sim-paper')
+    paper = b.selectbox('Kertas simulasi', available(costs, 'papers', size), key='hpp-sim-paper')
+    pack = st.selectbox('Paket finishing simulasi', package_options(costs, size), key='hpp-sim-package')
+    cover = lamination = None
+    if pack == PACK_DETAIL:
+        cover = a.selectbox('Cover simulasi', available(costs, 'covers', size), key='hpp-sim-cover')
+        lamination = b.selectbox('Laminasi simulasi', [NONE_LAMINATION, *available(costs, 'laminations', size)], key='hpp-sim-lam')
+    bindings = LEGACY_BINDINGS if pack == PACK_LEGACY else available(costs, 'bindings', size)
     bw = a.number_input('Halaman BW simulasi', min_value=0, value=100, key='hpp-sim-bw')
     color = b.number_input('Halaman warna simulasi', min_value=0, value=0, key='hpp-sim-color')
     mode = a.selectbox('Mode simulasi', ['Duplex (Bolak-balik)', 'Simplex (Satu Sisi)'], key='hpp-sim-mode')
-    binding = b.selectbox('Jilid simulasi', ['Soft Cover', 'Hard Cover'], key='hpp-sim-binding')
+    binding = b.selectbox('Jilid simulasi', bindings, key='hpp-sim-binding')
     qty = st.number_input('Jumlah eks simulasi', min_value=1, value=10, key='hpp-sim-qty')
     use_c70 = st.checkbox('Seluruh halaman simulasi dicetak di C70', value=True, key='hpp-sim-c70')
     coverage = None
@@ -300,7 +343,7 @@ def render_simulation(draft, calculate):
                                value=0.0, step=1.0, key='hpp-sim-special-discount')
     try:
         result = calculate(draft, size, paper, mode, binding, qty, color, bw,
-                           full_color_complexity_mode=use_c70, page_toner_pcts=coverage)
+                           full_color_complexity_mode=use_c70, page_toner_pcts=coverage, cover=cover, lamination=lamination)
         result = with_special_discount(result, discount, qty, draft['dp'])
     except ValueError as exc:
         st.error(f'Simulasi belum dapat ditagihkan: {exc}')

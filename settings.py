@@ -1,38 +1,32 @@
-import json
+"""Versioned PostgreSQL configuration. Secrets and business tariffs never in repo."""
 import psycopg
 from psycopg.types.json import Jsonb
 import streamlit as st
-from engine import PRICING_MATRIX
-from production_costs import COST_KEY, validate_costs
-from pricing import PRICING_KEY, DEFAULT_POLICY, validate_pricing, calculate_margin
+from production_costs import COST_KEY, get_costs, validate_costs
+from pricing import PRICING_KEY, validate_pricing, calculate_margin, number, get_policy
+from catalog import PAGE_SIZES, available, package_options
 
-DEFAULT = {
-    PRICING_KEY: DEFAULT_POLICY.copy(),
-    'prices': PRICING_MATRIX,
-    'simplex': 1.5,
-    'hardcover': 1.5,
-    'dp': 50,
-    'tiers': [],
-    'finishing_step': 5,
-    'finishing_discount': 0,
-    'finishing_cap': 0,
-}
+DEFAULT = {PRICING_KEY: {}, COST_KEY: {}, 'simplex': None, 'hardcover': None, 'dp': None}
+
 
 def connect():
     return psycopg.connect(st.secrets['database']['url'], connect_timeout=10)
 
-@st.cache_resource(ttl=3600)
+@st.cache_resource(ttl=3600, show_spinner=False)
 def ensure_schema():
     with connect() as c:
         c.execute('CREATE TABLE IF NOT EXISTS litnus_settings (id integer PRIMARY KEY, version integer NOT NULL, data jsonb NOT NULL)')
         c.execute('CREATE TABLE IF NOT EXISTS litnus_history (id bigserial PRIMARY KEY, created_at timestamptz DEFAULT now(), actor text NOT NULL, reason text NOT NULL, old_data jsonb NOT NULL, new_data jsonb NOT NULL)')
+        c.execute('CREATE TABLE IF NOT EXISTS litnus_pin_attempt (actor text PRIMARY KEY, attempts integer NOT NULL, until_epoch numeric NOT NULL)')
+        c.execute('CREATE TABLE IF NOT EXISTS litnus_access_log (id bigserial PRIMARY KEY, created_at timestamptz DEFAULT now(), actor text NOT NULL, event text NOT NULL)')
+        c.execute('CREATE TABLE IF NOT EXISTS litnus_quotes (id bigserial PRIMARY KEY, created_at timestamptz DEFAULT now(), actor text NOT NULL, title text NOT NULL, spec jsonb NOT NULL, total bigint NOT NULL, tariff_version integer NOT NULL)')
         c.execute('INSERT INTO litnus_settings VALUES (1,1,%s) ON CONFLICT DO NOTHING', (Jsonb(DEFAULT),))
     return True
 
 def setup():
     return ensure_schema()
 
-@st.cache_data(ttl=120, show_spinner=False)
+@st.cache_data(ttl=30, show_spinner=False)
 def read_cached():
     with connect() as c:
         return c.execute('SELECT version,data FROM litnus_settings WHERE id=1').fetchone()
@@ -41,9 +35,14 @@ def read():
     return read_cached()
 
 def save(data, version, reason):
-    if not st.user.is_logged_in or st.user.get('email') not in st.secrets.get('admin_emails', []):
-        raise PermissionError('Akses admin diperlukan.')
+    from hpp_access import hpp_unlocked
+    if not hpp_unlocked(st.secrets.to_dict(), admin_only=True):
+        raise PermissionError('Akses admin dan PIN diperlukan.')
     validate(data)
+    # Remove obsolete fixed price matrix from the active record; historical record is retained.
+    data = dict(data)
+    for key in ('prices','tiers','finishing_step','finishing_discount','finishing_cap'):
+        data.pop(key, None)
     with connect() as c:
         old = c.execute('SELECT version,data FROM litnus_settings WHERE id=1 FOR UPDATE').fetchone()
         if old[0] != version:
@@ -55,47 +54,27 @@ def save(data, version, reason):
 
 def validate(d):
     validate_pricing(d)
-    if COST_KEY in d:
-        validate_costs(d[COST_KEY])
-    if not 0 <= d['dp'] <= 100:
+    costs = get_costs(d)
+    validate_costs(costs)
+    if not 0 <= number(d.get('dp'), 'DP') <= 100:
         raise ValueError('DP harus 0–100%.')
-    if d['simplex'] <= 0 or d['hardcover'] <= 0:
-        raise ValueError('Pengali harus positif.')
-    if d['finishing_step'] < 1:
-        raise ValueError('Interval finishing minimal 1.')
-    for key in ['finishing_discount', 'finishing_cap']:
-        if not 0 <= d[key] <= 100:
-            raise ValueError('Diskon harus 0–100%.')
-    for p in d['prices'].values():
-        if p['base_finishing_soft'] < 0:
-            raise ValueError('Tarif tidak boleh negatif.')
-        for paper in ['HVS 70', 'BP 57']:
-            if any(v < 0 for v in p[paper].values()):
-                raise ValueError('Tarif tidak boleh negatif.')
-    mins = []
-    for t in d['tiers']:
-        if t['minimum'] < 1 or int(t['minimum']) != t['minimum'] or not 0 <= t['discount'] <= 100:
-            raise ValueError('Jenjang diskon tidak valid.')
-        mins.append(t['minimum'])
-    if len(set(mins)) != len(mins):
-        raise ValueError('Minimum jumlah tidak boleh duplikat.')
+    minimum = number(get_policy(d)['minimum_margin_pct'], 'Margin minimum')
+    for name, row in costs['catalog']['bindings'].items():
+        if not row['active']:
+            continue
+        for size, sale in row['sale_overrides'].items():
+            cost = row['rates'].get(size)
+            if sale is not None and (cost is None or number(sale, 'Tarif jual jilid') < number(cost, 'HPP jilid') / (1-minimum/100)):
+                raise ValueError(f'Tarif jual khusus {name} / {size} belum memenuhi aturan harga.')
+    if not any(available(costs, 'papers', size) and package_options(costs, size) for size in PAGE_SIZES):
+        raise ValueError('Siapkan setidaknya satu ukuran dengan kertas dan finishing lengkap.')
 
-def calculate(
-    d,
-    size,
-    paper,
-    mode,
-    binding,
-    qty,
-    color,
-    bw,
-    override=None,
-    full_color_complexity_mode=False,
-    page_toner_pcts=None,
-    color_pages_list=None,
-):
-    return calculate_margin(
-        d, size, paper, mode, binding, qty, color, bw, override,
-        full_color_complexity_mode=full_color_complexity_mode,
-        page_toner_pcts=page_toner_pcts, color_pages_list=color_pages_list,
-    )
+def ready(d):
+    try:
+        validate(d)
+        return True
+    except (ValueError, TypeError, KeyError, AttributeError):
+        return False
+
+def calculate(d, size, paper, mode, binding, qty, color, bw, override=None, **kwargs):
+    return calculate_margin(d, size, paper, mode, binding, qty, color, bw, override, **kwargs)

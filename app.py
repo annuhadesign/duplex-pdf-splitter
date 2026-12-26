@@ -1,5 +1,6 @@
 from display_formats import decimal_one, coverage_item
 import copy
+import json
 import html
 import os
 import hashlib
@@ -18,7 +19,7 @@ from engine import (
     get_pdf_page_count,
     format_rupiah as rp,
 )
-from settings import DEFAULT, setup, read, save, calculate, validate, connect
+from settings import DEFAULT, setup, read, save, calculate, validate, connect, ready
 from quote_card import render_quote_card
 from preflight import compare_pdf, target_dimensions, infer_default_size
 from preflight_ui import (
@@ -31,10 +32,15 @@ from text_export import render_text_export
 from quantity_offers import render_quantity_offers
 from print_comparison import (LABELS as ROUTE_NAMES, route_assignments, comparison_quotes,
                               render_choices, render_route_offers, render_route_costs, selected_route_label)
-from pricing import PRICING_KEY, get_policy, validate_pricing, calculate_margin, ROUTE_LABELS
-from production_costs import COST_KEY
+from pricing import PRICING_KEY, policy_draft, validate_pricing, calculate_margin, ROUTE_LABELS
+from production_costs import COST_KEY, get_costs
+from catalog import (SIZE_LABELS, available, package_options, PACK_LEGACY, PACK_DETAIL,
+                     LEGACY_BINDINGS, NONE_LAMINATION, specification)
+from hpp_access import identity, hpp_unlocked, lock_hpp, render_hpp_gate, monitor_hpp_access
+from config_migration import merge_seed
+from quote_history import account, save_quote, list_quotes
 from production_costs_ui import (edit_costs, render_production, render_simulation,
-                                 render_content_volume_prices)
+                                 render_content_volume_prices, render_sale_details)
 
 BRAND_ASSETS = Path(__file__).resolve().parent / 'assets'
 
@@ -65,10 +71,11 @@ MENU = {
 
 # Keep internal page keys compatible with existing saved drafts.
 MENU = {key: MENU[key] for key in ('Deteksi Warna PDF', 'Kalkulator Cepat', 'Admin Tarif')}
-MENU_LABELS.update({'Deteksi Warna PDF': 'Hitung Harga Cetak', 'Kalkulator Cepat': 'Estimasi Tanpa PDF'})
+MENU_LABELS.update({'Deteksi Warna PDF': 'Hitung Harga Cetak', 'Kalkulator Cepat': 'Estimasi Tanpa PDF', 'Riwayat Penawaran': 'Riwayat penawaran'})
 MENU_HELP.update({
     'Deteksi Warna PDF': 'Unggah PDF dan bandingkan tiga harga sekaligus. Pilih jenis cetak isi di Harga & penawaran; pemilahan otomatis dan manual tersedia di sana.',
     'Kalkulator Cepat': 'Perkirakan harga dari jumlah halaman tanpa mengunggah PDF.',
+    'Riwayat Penawaran': 'Penawaran yang disimpan oleh akun Google ini.',
 })
 
 
@@ -88,7 +95,7 @@ def icon_data_uri(path, color='#0d8480', size=30):
 # ==========================================
 # ENGINE INTERNAL: AUTO-DETECT KOMPLEKSITAS TONER FULL COLOUR
 # ==========================================
-@st.cache_data(show_spinner='Mengukur area nonputih seluruh halaman...')
+@st.cache_data(show_spinner='Mengukur area nonputih seluruh halaman...', scope='session', ttl=600, max_entries=2)
 def analyze_full_color_toner_pdf(file_bytes, total_p, sensitivity=25, min_pct=0.10):
     colors, coverage = measure_printed_area(file_bytes, sensitivity, min_pct)
     if len(coverage) != total_p:
@@ -102,13 +109,13 @@ def analyze_full_color_toner_pdf(file_bytes, total_p, sensitivity=25, min_pct=0.
 def calculate_with_toner_complexity(
     d, size, paper, mode, binding, qty, color, bw, override=None,
     full_color_complexity_mode=False, page_toner_pcts=None,
-    color_pages_list=None, print_route=None,
+    color_pages_list=None, print_route=None, cover=None, lamination=None,
 ):
     return calculate_margin(
         d, size, paper, mode, binding, qty, color, bw, override,
         full_color_complexity_mode=full_color_complexity_mode,
         page_toner_pcts=page_toner_pcts,
-        color_pages_list=color_pages_list, print_route=print_route,
+        color_pages_list=color_pages_list, print_route=print_route, cover=cover, lamination=lamination,
     )
 
 
@@ -1059,6 +1066,11 @@ def go_to(page):
 def draft_widget(widget, field, label, *args, **kwargs):
     stored = f'draft:{method}:{field}'
     key = f'widget:{stored}'
+    options = kwargs.get('options')
+    if options is not None and (key in st.session_state and st.session_state[key] not in options):
+        st.session_state.pop(key, None)
+    if options is not None and (stored in st.session_state and st.session_state[stored] not in options):
+        st.session_state.pop(stored, None)
     if key not in st.session_state and stored in st.session_state:
         st.session_state[key] = st.session_state[stored]
         kwargs.pop('value', None)
@@ -1133,7 +1145,9 @@ if configured:
         st.stop()
 
 logged_in = st.user.get('is_logged_in', False)
-admin = logged_in and st.user.get('email') in secrets.get('admin_emails', [])
+admin = bool(identity(secrets, admin_only=True))
+if hpp_unlocked(secrets):
+    monitor_hpp_access(secrets)
 
 if 'anon_name' not in st.session_state:
     st.session_state['anon_name'] = 'Tamu Studio'
@@ -1150,7 +1164,7 @@ if screen == 'Pilah Halaman PDF':
                 st.session_state[destination] = value
     st.session_state['draft:Analisis warna otomatis:print_choice'] = PRINT_CHOICES[2]
     st.session_state['draft:Analisis warna otomatis:split_method'] = SPLIT_CHOICES[1]
-if not logged_in and screen == 'Admin Tarif':
+if not logged_in and screen in ('Admin Tarif', 'Riwayat Penawaran'):
     screen = 'Deteksi Warna PDF'
     st.session_state['workspace'] = screen
 
@@ -1165,6 +1179,37 @@ initials = ''.join([part[0] for part in user_full_name.split()[:2]]).upper() or 
 # ==========================================
 # STRUKTUR FLOATING CANVAS: SIDEBAR (DIAM) + MAIN (SCROLLABLE)
 # ==========================================
+st.markdown("""
+<style>
+.st-key-mobile_nav, .mobile-total {display:none!important}
+@media(max-width:900px){
+ .st-key-canvas_shell [data-testid="stColumn"]:has(.st-key-canvas_sidebar){display:none!important}
+ .st-key-mobile_nav{display:block!important;position:fixed!important;bottom:0;left:0;right:0;z-index:9999;
+  background:#eef8f6;border-top:1px solid #bddbd5;padding:8px 6px calc(8px + env(safe-area-inset-bottom));box-shadow:0 -4px 18px #123d3919}
+ .st-key-mobile_nav [data-testid="stHorizontalBlock"]{gap:4px!important;flex-wrap:nowrap!important}
+ .st-key-mobile_nav [data-testid="stColumn"]{flex:1 1 0!important;min-width:0!important;width:auto!important}
+ .st-key-mobile_nav button{min-height:44px!important;padding:4px!important;font-size:0.73rem!important;line-height:1.1!important;white-space:normal!important}
+ .st-key-mobile_nav button p{font-size:.73rem!important}
+ .block-container{margin-bottom:150px!important}
+ .st-key-canvas_main{padding:.75rem!important}
+ .st-key-canvas_main button{min-height:44px}
+ .st-key-canvas_main [data-testid="stHorizontalBlock"]{gap:.5rem!important}
+ .mobile-total{display:flex!important;align-items:center;justify-content:space-between;position:fixed;bottom:calc(66px + env(safe-area-inset-bottom));left:8px;right:8px;z-index:999;
+  color:#fff;background:#086c66;border-radius:14px;padding:10px 14px;box-shadow:0 4px 15px #0c4f4a33;gap:12px;font-size:.85rem}
+ .mobile-total b{font-size:1.2rem}
+ .st-key-nav_quote,.top-icon-btn{display:none!important}
+}
+</style>""", unsafe_allow_html=True)
+with st.container(key='mobile_nav'):
+    mobile_pages = [('Deteksi Warna PDF','PDF'), ('Kalkulator Cepat','Estimasi')]
+    if logged_in:
+        mobile_pages.append(('Riwayat Penawaran','Riwayat'))
+    if admin:
+        mobile_pages.append(('Admin Tarif','Admin'))
+    mobile_pages.append(('Ganti Sesi','Akun'))
+    for col, (page, label) in zip(st.columns(len(mobile_pages), gap='small'), mobile_pages):
+        col.button(label, key=f'mobile:{page}', type='primary' if screen == page else 'secondary',
+                   use_container_width=True, on_click=go_to, args=(page,))
 with st.container(key='canvas_shell'):
     col_nav, col_main = st.columns([0.24, 0.76], gap='small')
 
@@ -1202,6 +1247,8 @@ with col_nav:
         with st.container(key='nav_session'):
             with st.container(key='nav_quote'):
                 render_quote_card(screen, compact=True)
+            if logged_in:
+                st.button('Riwayat penawaran', key='btn_history', on_click=go_to, args=('Riwayat Penawaran',), use_container_width=True)
             sess_active = screen == 'Ganti Sesi'
             sess_icon_color = '#ffffff' if sess_active else '#0d7a76'
             sess_svg_path = '<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><polyline points="16 17 21 12 16 7"/><line x1="21" y1="12" x2="9" y2="12"/>'
@@ -1227,8 +1274,6 @@ with col_main:
             f'<div class="page-title-line"><h1 class="page-main-title">{MENU_LABELS.get(screen, screen)}</h1>{info_html(screen)}</div>'
             f'</div>'
             f'<div class="user-profile-bar">'
-            f'<span class="top-icon-btn">{search_svg}</span>'
-            f'<span class="top-icon-btn">{bell_svg}</span>'
             f'<div class="user-chip">'
             f'<div class="user-avatar">{html.escape(initials)}</div>'
             f'<span class="user-name">{html.escape(user_full_name)}</span>'
@@ -1265,6 +1310,7 @@ with col_main:
                     if logged_in:
                         st.success(f'Saat ini masuk sebagai **{user_full_name}**.')
                         if st.button('Keluar dari Akun Google', key='btn_do_google_logout', type='primary', use_container_width=True):
+                            lock_hpp(secrets, 'logout')
                             st.logout()
                     elif 'auth' in secrets:
                         if st.button('Masuk dengan Akun Google', key='btn_do_google_login', type='primary', use_container_width=True):
@@ -1300,8 +1346,12 @@ with col_main:
                     if st.button('Lanjutkan sebagai Tamu Anonim', key='btn_continue_guest', type='primary', use_container_width=True):
                         st.session_state['anon_name'] = new_anon.strip() or 'Tamu Studio'
                         if logged_in:
+                            lock_hpp(secrets, 'logout')
                             st.logout()
                         else:
+                            new_name = st.session_state['anon_name']
+                            st.session_state.clear()
+                            st.session_state['anon_name'] = new_name
                             st.session_state['workspace'] = 'Kalkulator Cepat'
                             st.rerun()
             st.stop()
@@ -1349,8 +1399,6 @@ with col_main:
                             f'</div>'
                             f'<div style="font-size: 0.88rem; color: #3d5a59; line-height: 1.65;">'
                             f'<p style="margin-bottom: 0.6rem;">• <b>Ukuran Default:</b> Unesco (15.5 x 23 cm)</p>'
-                            f'<p style="margin-bottom: 0.6rem;">• <b>DP Tagihan:</b> {config["dp"]}% dari total pesanan</p>'
-                            f'<p style="margin-bottom: 0.6rem;">• <b>Pengali Cetak:</b> Simplex {config["simplex"]}x | Hardcover {config["hardcover"]}x</p>'
                             '<p style="margin-bottom: 0.2rem;">• <b>Harga:</b> HPP + target margin; diskon khusus dibatasi margin minimum.</p>'
                             f'</div>',
                             unsafe_allow_html=True,
@@ -1361,97 +1409,143 @@ with col_main:
                 st.info('Hubungkan database PostgreSQL di secrets.toml untuk menyimpan perubahan tarif.')
                 st.stop()
 
-            draft = copy.deepcopy(config)
-            draft[PRICING_KEY] = get_policy(config)
+            if not render_hpp_gate(secrets, 'admin-hpp', admin_only=True):
+                st.stop()
+            st.caption(f'Versi tarif aktif: {version}. Perubahan baru berlaku setelah Simpan.')
+            migration_key = f'migration-base:{version}'
+            with st.expander('Migrasi tarif lama (opsional, hanya mengisi data kosong)', expanded=not ready(config)):
+                st.caption('Impor file JSON privat dari paket migrasi. Nilai database yang sudah ada tidak ditimpa. Jangan unggah JSON ke GitHub.')
+                source = st.file_uploader('File migrasi privat', type=['json'], key=f'migration-json:{version}')
+                if st.button('Isi data yang kosong dari file lama', key=f'migration-apply:{version}', disabled=not source):
+                    try:
+                        candidate = merge_seed(config, json.loads(source.getvalue()))
+                        get_costs(candidate)
+                        st.session_state[migration_key] = candidate
+                        st.session_state['migration-count'] = st.session_state.get('migration-count', 0) + 1
+                        st.rerun()
+                    except (ValueError, TypeError, KeyError) as exc:
+                        st.error(f'Migrasi belum diterapkan: {exc}')
+                if migration_key in st.session_state:
+                    st.success('Data migrasi telah dimasukkan ke draft. Periksa, lalu simpan.')
+                    if st.button('Batalkan impor draft', key='cancel-seed'):
+                        st.session_state.pop(migration_key, None)
+                        st.session_state['migration-count'] = st.session_state.get('migration-count', 0) + 1
+                        st.rerun()
+            base_config = st.session_state.get(migration_key, config)
+            draft = copy.deepcopy(base_config)
+            edit_version = f'{version}:{st.session_state.get("migration-count", 0)}'
+            draft[PRICING_KEY] = policy_draft(base_config)
+            def nfloat(value):
+                return None if value is None else float(value)
             with st.container(key='card_admin_panel'):
-                st.subheader('1. Target Margin Harga Jual')
-                st.caption('Harga dasar = HPP ÷ (1 − target margin). Harga normal dibulatkan naik ke ribuan per eks. '
-                           'Margin dihitung dari harga jual, bukan persentase tambahan atas HPP.')
+                st.subheader('1. Target margin & kebijakan harga')
+                st.caption('Harga dasar = HPP ÷ (1 − target margin). Nilai kosong harus diisi admin.')
                 c1, c2, c3 = st.columns(3)
                 for column, route in zip((c1, c2, c3), ('bw', 'c70', 'mixed')):
                     key = f'{route}_margin_pct'
                     draft[PRICING_KEY][key] = column.number_input(
                         f'Target margin {ROUTE_LABELS[route]} (%)', min_value=0.0, max_value=99.0,
-                        value=float(draft[PRICING_KEY][key]), step=1.0, key=f'pricing:{version}:{key}')
-                draft['dp'] = st.number_input('DP (%)', 0, 100, int(config['dp']))
-                with st.expander('Penyesuaian harga simplex & hardcover'):
+                        value=nfloat(draft[PRICING_KEY][key]), step=1.0, key=f'pricing:{edit_version}:{key}')
+                draft['dp'] = st.number_input('DP (%)', min_value=0, max_value=100,
+                    value=int(base_config['dp']) if base_config.get('dp') is not None else None, key=f'dp:{edit_version}')
+                with st.expander('Penyesuaian harga legacy & simplex'):
                     c1, c2 = st.columns(2)
                     draft['simplex'] = c1.number_input('Pengali harga isi simplex', min_value=1.0,
-                        value=max(1.0, float(config['simplex'])), step=0.1, key=f'pricing:{version}:simplex')
-                    draft['hardcover'] = c2.number_input('Pengali harga finishing hardcover', min_value=1.0,
-                        value=max(1.0, float(config['hardcover'])), step=0.1, key=f'pricing:{version}:hardcover')
-                    st.caption('Pengali harga lama tetap dipakai setelah margin dasar: simplex pada isi, hardcover pada finishing. '
-                               'Keduanya tidak mengubah HPP yang tercatat. Gunakan 1 untuk harga murni dari target margin. '
-                               'Pastikan HPP kertas dan finishing sudah mencakup biaya produksi pilihan tersebut.')
-                with st.expander('Arsip tarif tetap lama — tidak dipakai menghitung harga'):
-                    st.json(config['prices'])
+                        value=nfloat(base_config.get('simplex')), step=0.1, key=f'pricing:{edit_version}:simplex')
+                    draft['hardcover'] = c2.number_input('Pengali finishing hardcover (khusus paket lama)', min_value=1.0,
+                        value=nfloat(base_config.get('hardcover')), step=0.1, key=f'pricing:{edit_version}:hardcover')
+                    st.caption('Mode bahan terpisah memakai biaya jilid hardcover per ukuran, tanpa pengali hardcover lama.')
 
             with st.container(key='card_admin_tiers'):
-                st.subheader('2. Diskon Oplah & Batas Margin')
+                st.subheader('2. Diskon oplah & batas margin')
                 draft[PRICING_KEY]['minimum_margin_pct'] = st.number_input(
                     'Margin minimum setelah diskon (%)', min_value=0.0, max_value=99.0,
-                    value=float(draft[PRICING_KEY]['minimum_margin_pct']), step=1.0,
-                    key=f'pricing:{version}:minimum_margin_pct')
-                st.caption('Harga minimum = HPP ÷ (1 − margin minimum), dibulatkan naik ke rupiah utuh. '
-                           'Diskon khusus diperiksa setelah pembulatan harga; potongan yang melewati batas ditolak. '
-                           'Ongkir dan jasa penyesuaian tidak masuk diskon atau laba cetak.')
+                    value=nfloat(draft[PRICING_KEY]['minimum_margin_pct']), step=1.0,
+                    key=f'pricing:{edit_version}:minimum_margin_pct')
                 draft[PRICING_KEY]['volume_discounts_enabled'] = st.checkbox(
                     'Aktifkan diskon otomatis berdasarkan jumlah cetak',
-                    value=draft[PRICING_KEY]['volume_discounts_enabled'], key=f'volume-enabled:{version}')
+                    value=draft[PRICING_KEY]['volume_discounts_enabled'], key=f'volume-enabled:{edit_version}')
                 draft[PRICING_KEY]['volume_tiers'] = st.data_editor(
                     draft[PRICING_KEY]['volume_tiers'], num_rows='dynamic',
-                    key=f'volume-tiers:{version}', hide_index=True, use_container_width=True,
+                    key=f'volume-tiers:{edit_version}', hide_index=True, use_container_width=True,
                     column_config={
                         'minimum': st.column_config.NumberColumn('Mulai jumlah (eks)', min_value=1, max_value=1000, step=1, required=True),
                         'discount': st.column_config.NumberColumn('Diskon oplah (%)', min_value=0.0, max_value=100.0, step=0.5, required=True),
                     })
-                st.caption('Diskon berlaku pada harga cetak lengkap, termasuk finishing. Jenjang pertama 1 eks = 0%; '
-                           'diskon tidak boleh menurun pada jumlah yang lebih besar. Diskon oplah otomatis dibatasi '
-                           'harga minimum aman. Diskon khusus dihitung sesudah diskon oplah dan tetap ditolak jika melewati batas.')
-                st.info('Diskon finishing terpisah tidak ditumpuk lagi. Pengaturan jenjang lama digantikan oleh tabel di atas.')
-                draft['tiers'] = []
-                draft['finishing_discount'] = 0
-                draft['finishing_cap'] = 0
+                st.caption('Jenjang pertama 1 eks = 0%. Diskon khusus hanya untuk admin yang membuka PIN; batas aman dihitung di server.')
 
             with st.container(key='card_admin_hpp'):
-                draft[COST_KEY] = edit_costs(config, version)
+                try:
+                    draft[COST_KEY] = edit_costs(base_config, edit_version)
+                except (ValueError, TypeError, KeyError) as exc:
+                    st.error(f'Master bahan belum valid: {exc}')
+                    st.stop()
 
             with st.container(key='card_admin_save'):
-                st.markdown(
-                    '<div class="card-header-row">'
-                    '<h3 class="card-title">4. Simulasi &amp; Simpan Perubahan</h3>'
-                    '<span class="card-action-link">Verifikasi Tarif</span>'
-                    '</div>',
-                    unsafe_allow_html=True,
-                )
+                st.subheader('4. Simulasi & simpan perubahan')
                 try:
                     validate(draft)
-                    sim_size = 'Unesco (15.5 x 23 cm)' if 'Unesco (15.5 x 23 cm)' in config['prices'] else list(config['prices'])[0]
-                    old = calculate_with_toner_complexity(config, sim_size, 'HVS 70', 'Duplex (Bolak-balik)', 'Soft Cover', 10, 0, 100)
-                    new = calculate_with_toner_complexity(draft, sim_size, 'HVS 70', 'Duplex (Bolak-balik)', 'Soft Cover', 10, 0, 100)
-                    old = with_special_discount(old, 0, 10, config['dp'])
-                    new = with_special_discount(new, 0, 10, draft['dp'])
-                    st.metric(f'Simulasi 10 Eks ({sim_size.split()[0]} HVS 70, 100 BW)', rp(new['total']), rp(new['total'] - old['total']))
                     render_simulation(draft, calculate_with_toner_complexity)
                     reason = st.text_input('Catatan alasan perubahan tarif')
                     if st.button('Simpan & Terapkan Perubahan Tarif', type='primary', disabled=not reason.strip(), use_container_width=True):
                         save(draft, version, reason.strip())
-                        st.success('Margin, batas diskon, dan HPP berhasil diperbarui.')
+                        st.session_state.pop(migration_key, None)
+                        st.success('Pengaturan tarif berhasil diperbarui.')
                         st.rerun()
-                except (ValueError, TypeError, KeyError) as exc:
-                    st.error(f'Perubahan belum disimpan: {exc}')
-
-                with st.expander('Riwayat Perubahan Tarif'):
-                    with connect() as c:
-                        records = c.execute('SELECT created_at,actor,reason,old_data,new_data FROM litnus_history ORDER BY id DESC LIMIT 50').fetchall()
-                    for date, actor, rsn, old_d, new_d in records:
-                        with st.expander(f'{date} • {actor} • {rsn}'):
-                            st.json({'sebelum': old_d, 'sesudah': new_d})
+                except (ValueError, TypeError, KeyError, PermissionError) as exc:
+                    st.warning(f'Perubahan belum disimpan: {exc}')
+                except Exception:
+                    st.error('Penyimpanan tarif belum berhasil. Periksa koneksi database.')
+                with st.expander('Riwayat perubahan & akses internal'):
+                    try:
+                        with connect() as c:
+                            records = c.execute('SELECT created_at,actor,reason,old_data,new_data FROM litnus_history ORDER BY id DESC LIMIT 50').fetchall()
+                            access = c.execute('SELECT created_at,actor,event FROM litnus_access_log ORDER BY id DESC LIMIT 100').fetchall()
+                        st.dataframe([{'Tanggal': str(d), 'Akun': a, 'Aksi': e} for d,a,e in access],
+                                     hide_index=True, use_container_width=True)
+                        for date, actor, rsn, old_d, new_d in records:
+                            with st.expander(f'{date} • {actor} • {rsn}'):
+                                st.json({'sebelum': old_d, 'sesudah': new_d})
+                    except Exception:
+                        st.warning('Riwayat belum tersedia.')
             st.stop()
 
         # ==========================================
         # HALAMAN 2: WORKSPACE KALKULATOR & PDF
         # ==========================================
+        if screen == 'Riwayat Penawaran':
+            st.subheader('Penawaran tersimpan')
+            if not account() or not configured:
+                st.info('Masuk dengan akun Google terverifikasi dan hubungkan database.')
+                st.stop()
+            try:
+                records = list_quotes()
+                if not records:
+                    st.info('Belum ada penawaran tersimpan. Gunakan tombol Simpan penawaran pada hasil kalkulasi.')
+                for qid, date, name, spec, total, tariff_version in records:
+                    with st.expander(f'PL-{qid:06d} · {name} · {rp(total)}'):
+                        st.caption(f'{date} · versi tarif {tariff_version}')
+                        st.write({k: v for k,v in spec.items() if k not in ('special_discount_pct',)})
+                        if st.button('Gunakan spesifikasi sebagai draft baru', key=f'restore:{qid}'):
+                            for field in ('title','size','orientation','paper','mode','binding','cover','lamination','package','qty','color','bw','customer'):
+                                if field in spec:
+                                    key = f'draft:Jumlah halaman saja:{field}'
+                                    st.session_state[key] = spec[field]
+                                    st.session_state.pop(f'widget:{key}', None)
+                            # Always calculate current prices, never treat stored estimates as new price.
+                            for field, value in [('manual_fc_complexity', False), ('special_discount_enabled', False)]:
+                                key = f'draft:Jumlah halaman saja:{field}'
+                                st.session_state[key] = value
+                                st.session_state.pop(f'widget:{key}', None)
+                            st.session_state['workspace'] = 'Kalkulator Cepat'
+                            st.rerun()
+            except Exception:
+                st.warning('Riwayat belum dapat dibaca.')
+            st.stop()
+        if not configured or not ready(config):
+            st.info('Tarif produksi belum lengkap atau database belum terhubung. Masuk dengan akun admin, buka Admin Tarif, isi/migrasikan tarif, lalu simpan. Harga tidak dihitung menggunakan nominal cadangan.')
+            st.stop()
+        costs = get_costs(config)
         method = MENU[screen][0]
         col_left, col_right = st.columns([1.15, 1], gap='medium')
 
@@ -1491,7 +1585,7 @@ with col_main:
                 if method != 'Jumlah halaman saja':
                     upload_key, pdf_key = f'upload:{method}', f'pdf:{method}'
                     st.file_uploader(
-                        'Unggah PDF isi buku (Maks 200MB)',
+                        'Unggah PDF isi buku (maks 200 MB / 2.000 halaman)',
                         type='pdf',
                         key=upload_key,
                         on_change=remember_pdf,
@@ -1549,7 +1643,7 @@ with col_main:
                     unsafe_allow_html=True,
                 )
 
-                size_options = list(config['prices'].keys())
+                size_options = [s for s in SIZE_LABELS if available(costs, 'papers', s) and package_options(costs, s)]
                 unesco_idx = next((i for i, s in enumerate(size_options) if 'Unesco' in s), 0)
 
                 if uploaded:
@@ -1572,9 +1666,20 @@ with col_main:
 
                 sa, sb = st.columns(2)
                 size = draft_widget(sa.selectbox, 'size', 'Ukuran buku', options=size_options, index=unesco_idx)
-                paper = draft_widget(sb.selectbox, 'paper', 'Jenis kertas', options=['HVS 70', 'BP 57'])
+                paper = draft_widget(sb.selectbox, 'paper', 'Kertas isi', options=available(costs, 'papers', size))
                 mode = draft_widget(sa.selectbox, 'mode', 'Mode cetak', options=['Duplex (Bolak-balik)', 'Simplex (Satu Sisi)'])
-                binding = draft_widget(sb.selectbox, 'binding', 'Tipe jilid', options=['Soft Cover', 'Hard Cover'])
+                package = draft_widget(st.selectbox, 'package', 'Paket cover & finishing', options=package_options(costs, size))
+                cover = lamination = None
+                if package == PACK_DETAIL:
+                    binding = draft_widget(sb.selectbox, 'binding', 'Tipe jilid', options=available(costs, 'bindings', size))
+                    ca, cb_opts = st.columns(2)
+                    cover = draft_widget(ca.selectbox, 'cover', 'Kertas cover', options=available(costs, 'covers', size))
+                    lamination = draft_widget(cb_opts.selectbox, 'lamination', 'Laminasi', options=[NONE_LAMINATION, *available(costs, 'laminations', size)])
+                    st.caption('Bahan cover, cetak cover, laminasi dan penjilidan dihitung terpisah per eksemplar.')
+                else:
+                    binding = draft_widget(sb.selectbox, 'binding', 'Tipe jilid', options=LEGACY_BINDINGS)
+                    st.caption('Paket lama: finishing gabungan. Pilih bahan terpisah setelah tarif baru disiapkan admin.')
+                finish_spec = specification(binding, cover, lamination)
 
                 if uploaded and detected_size:
                     label = detected_size['size'].split(' (')[0]
@@ -1601,7 +1706,7 @@ with col_main:
                     target_mm = target_mm[::-1]
                 print_size_label = f'{size} · {orientation}'
                 special_discount_pct = 0
-                if admin:
+                if admin and hpp_unlocked(secrets, admin_only=True):
                     with st.expander('Diskon khusus admin'):
                         if draft_widget(st.checkbox, 'special_discount_enabled', 'Terapkan diskon khusus'):
                             special_discount_pct = draft_widget(
@@ -1671,7 +1776,7 @@ with col_main:
                                 st.warning('Pasangan tidak disertakan. Atur ulang imposition/urutan sisi saat mencetak agar halaman tidak tertukar.')
                     jobs = route_assignments(pdf_analysis, mode, split_method, sensitivity=sensitivity,
                                              min_pct=pct, selection=selection, roman=roman, pair=pair)
-                    entries = comparison_quotes(config, jobs, size, paper, mode, binding, qty, special_discount_pct)
+                    entries = comparison_quotes(config, jobs, size, paper, mode, binding, qty, special_discount_pct, cover=cover, lamination=lamination)
                     selected_route = st.session_state.get('pdf_selected_route')
                     if selected_route not in entries:
                         selected_route = None
@@ -1717,7 +1822,7 @@ with col_main:
                             full_color_complexity_mode=full_color_complexity_mode,
                             page_toner_pcts=page_toner_pcts,
                             color_pages_list=colors if page_toner_pcts and not full_color_complexity_mode else None,
-                            print_route=pricing_route,
+                            print_route=pricing_route, cover=cover, lamination=lamination,
                         ) if total_pages_count > 0 else {
                             'unit': 0, 'total': 0, 'dp': 0, 'discount': 0, 'finishing_discount': 0,
                             'finishing': 0, 'color_rate': 0, 'bw_rate': 0, 'full': 0,
@@ -1752,7 +1857,7 @@ with col_main:
                     st.markdown(
                         f'<div class="card-header-row">'
                         f'<h3 class="card-title">Statistik &amp; Ringkasan Biaya</h3>'
-                        f'<span class="card-action-link">{size.split()[0]} • {paper}</span>'
+                        f'<span class="card-action-link">{size.split()[0]} • {html.escape(paper)}</span>'
                         f'</div>'
                         f'<div style="background: rgba(255,255,255,0.52); border: 1px solid rgba(255,255,255,0.82); border-radius: 18px; padding: 1rem 1rem; margin-bottom: 0.9rem;">'
                         f'<div class="stat-bar-track">'
@@ -1771,8 +1876,6 @@ with col_main:
                     )
 
                     if total_pages_count > 0:
-                        st.caption(f'Harga minimum {rp(r["minimum_unit"])}/eks · sisa batas diskon khusus {r["max_discount_pct"]:.2f}% '
-                                   f'dari harga setelah diskon oplah {rp(r["unit_before_special"])}/eks.')
                         if r['coverage_assumed_full']:
                             st.warning('Cakupan warna belum tersedia: estimasi toner memakai cakupan 100%. Unggah PDF untuk harga sesuai isi.')
                         if full_color_complexity_mode:
@@ -1783,8 +1886,7 @@ with col_main:
                         if production.get('c70_pages', 0):
                             st.caption(f'Cakupan asli halaman warna rata-rata {decimal_one(production["coverage_avg"])}% → '
                                        f'level perhitungan rata-rata {decimal_one(production["coverage_pricing_avg"])}%. '
-                                       'Level dibulatkan ke atas per halaman sebelum dijumlahkan. '
-                                       f'Target margin dasar {r["target_margin_pct"]:g}%; harga akhir termasuk pembulatan dan diskon khusus.')
+                                       'Level dibulatkan ke atas per halaman sebelum dijumlahkan. Harga akhir termasuk pembulatan dan diskon.')
 
                     if total_pages_count > 0:
                         if cb or bb:
@@ -1875,13 +1977,25 @@ with col_main:
                         with doc_preview:
                             receipt, invoice = build_documents(
                                 title=title, customer=customer, version=version, size=print_size_label, paper=paper,
-                                mode=mode, binding=binding, qty=qty, color=color, bw=bw, result=r, dp_percent=config['dp'],
+                                mode=mode, binding=finish_spec, qty=qty, color=color, bw=bw, result=r, dp_percent=config['dp'],
                                 paid=paid, notes=notes, preflight_status=preflight_result['status'] if preflight_result else None,
                                 full_color=full_color_complexity_mode, service=service, address=address,
                                 print_method=selected_route_label(selected_route, job) if selected_route else '',
                                 shipping_vendor=shipping_vendor, shipping_fee=shipping_fee,
                                 extra_fee=extra_fee, extra_note=extra_note, payment_scheme=payment_scheme,
                             )
+                            st.link_button('Bagikan estimasi via WhatsApp', 'https://wa.me/?text=' + quote(receipt), use_container_width=True)
+                            if account() and configured:
+                                if st.button('Simpan penawaran ke riwayat', key=f'save-quote:{method}', use_container_width=True):
+                                    try:
+                                        spec = dict(title=title, size=size, orientation=orientation, paper=paper,
+                                                    mode=mode, binding=binding, cover=cover, lamination=lamination, package=package,
+                                                    qty=qty, color=color, bw=bw, customer=customer,
+                                                    special_discount_pct=special_discount_pct, unit=r['unit'], subtotal=r['subtotal'])
+                                        qid = save_quote(spec, bill['total'], version)
+                                        st.success(f'Penawaran PL-{qid:06d} disimpan untuk akun ini.')
+                                    except Exception:
+                                        st.warning('Penawaran belum berhasil disimpan.')
                             document_kind = render_text_export(receipt, invoice, safe_filename(title), key=f'documents:{method}')
                             is_invoice = document_kind == 'invoice'
                             st.download_button(
@@ -1896,6 +2010,9 @@ with col_main:
                             render_invoice_export(invoice, uploaded[0] if uploaded else title,
                                                   customer, key=f'invoice-visual:{method}')
 
+                if total_pages_count > 0:
+                    total_label = 'Total tagihan' if bill['shipping_known'] else 'Total sementara'
+                    st.markdown(f'<div class="mobile-total"><span>Harga cetak/eks<br><b>{rp(r["unit"])}</b></span><span>{total_label}<br><b>{rp(bill["total"])}</b></span></div>', unsafe_allow_html=True)
                 invoice_total_label = 'TOTAL TAGIHAN' if bill['shipping_known'] else 'TOTAL SEMENTARA'
                 invoice_payment_label = f'DP MIN. ({config["dp"]}%)' if payment_scheme == PAYMENT_SCHEMES[0] else 'KURANG BAYAR'
                 invoice_payment_amount = bill['minimum_dp'] if payment_scheme == PAYMENT_SCHEMES[0] else bill['balance']
@@ -1916,10 +2033,11 @@ with col_main:
                 mixed_spec = (f'Sebagian warna: {len(mixed_job["colors"])} hlm warna + {len(mixed_job["blacks"])} hlm hitam putih'
                               if not mixed_job['error'] else 'Sebagian warna: pengaturan belum valid')
                 render_route_offers(entries, config, title,
-                                    f'{print_size_label} | {paper} | {mode} | {binding} | {mixed_spec}',
+                                    f'{print_size_label} | {paper} | {mode} | {finish_spec} | {mixed_spec}',
                                     qty, special_discount_pct)
                 with st.expander('Bandingkan HPP & margin tiga jenis cetak isi', expanded=False):
-                    render_route_costs(entries)
+                    if render_hpp_gate(secrets, f'route-hpp:{method}'):
+                        render_route_costs(entries)
             if total_pages_count > 0:
                 render_content_volume_prices(r, total_pages_count, config['dp'])
                 if entries:
@@ -1929,16 +2047,19 @@ with col_main:
                 with offer_container:
                     render_quantity_offers(
                         config, r, title=title,
-                        specification=(f'{print_size_label} | {paper} | {mode} | {binding} | '
+                        specification=(f'{print_size_label} | {paper} | {mode} | {finish_spec} | '
                                        f'{ROUTE_NAMES.get(selected_route, "Estimasi manual")} | '
                                        f'{color} hlm warna + {bw} hlm hitam putih'),
                         qty=qty, special_discount=special_discount_pct, key=method,
                     )
-                with st.expander('Lihat rincian HPP, harga jual & laba cetak', expanded=False):
-                    with st.container(key='card_hpp'):
-                        render_production(config, size, paper, qty, color, bw, r,
-                                          page_coverage=page_toner_pcts if page_toner_pcts else None,
-                                          color_pages=None if full_color_complexity_mode else colors)
+                with st.expander('Rincian harga jual', expanded=False):
+                    render_sale_details(r, qty)
+                with st.expander('HPP & laba cetak — internal', expanded=False):
+                    if render_hpp_gate(secrets, f'calculation-hpp:{method}'):
+                        with st.container(key='card_hpp'):
+                            render_production(config, size, paper, qty, color, bw, r, show_sale_details=False,
+                                              page_coverage=page_toner_pcts if page_toner_pcts else None,
+                                              color_pages=None if full_color_complexity_mode else colors)
 
         with inspect_tab:
             if geometry_report:
@@ -1956,7 +2077,7 @@ with col_main:
                     config, selected_size, paper, mode, binding, qty, color, bw, override=None,
                     full_color_complexity_mode=full_color_complexity_mode, page_toner_pcts=page_toner_pcts,
                     color_pages_list=colors if page_toner_pcts and not full_color_complexity_mode else None,
-                    print_route=pricing_route,
+                    print_route=pricing_route, cover=cover, lamination=lamination,
                 ), special_discount_pct, qty, config['dp'])) if total_pages_count > 0 else None
                 with st.expander('Bandingkan ukuran & biaya', expanded=False):
                     render_comparison(geometry_report, size_options, orientation, size, price_for_size,

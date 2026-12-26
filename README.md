@@ -1,3 +1,11 @@
+# Litnus PrintLab v2 — update keamanan & katalog produksi
+
+**Pemasangan:** baca [PANDUAN_UPDATE_V2.md](PANDUAN_UPDATE_V2.md) terlebih dahulu. Source terbaru tidak menyediakan tarif HPP atau target margin bawaan. Tarif harus ada di PostgreSQL atau diisi melalui Admin Tarif setelah login Google + PIN.
+
+Informasi branding dan PWA lama dipertahankan di bawah untuk referensi; ikuti panduan v2 untuk deployment saat ini.
+
+---
+
 # Litnus PrintLab — paket identitas aplikasi
 
 Pembaruan branding berdasarkan `app.py` v1.2.5 dari repositori

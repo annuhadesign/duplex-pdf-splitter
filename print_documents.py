@@ -55,11 +55,7 @@ def with_special_discount(result, percent, qty, dp_percent):
         limit = limit.quantize(Decimal('0.01'), rounding=ROUND_FLOOR)
         value['max_discount_pct'] = float(limit)
         if before - cut < floor:
-            raise ValueError(
-                f'Diskon khusus {pct}% ditolak. Harga setelah diskon oplah {rupiah(before)}/eks; '
-                f'harga minimum {rupiah(floor)}/eks untuk margin minimum '
-                f'{result["minimum_margin_pct"]:g}%. Batas diskon khusus tambahan {limit}%.'
-            )
+            raise ValueError('Diskon khusus tidak dapat diterapkan pada spesifikasi ini. Kurangi diskon atau hubungi admin.')
     value.update(unit_before_rounding=raw_unit, rounding_unit=normal - raw_unit,
                  unit_normal=normal, unit_after_volume=before,
                  volume_discount_requested_pct=float(requested),

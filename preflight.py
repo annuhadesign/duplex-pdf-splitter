@@ -4,6 +4,7 @@ import re
 from collections import Counter
 
 import fitz
+from pdf_limits import check_size, check_document
 
 MM_PER_PT = 25.4 / 72
 TOLERANCE_MM = 0.5
@@ -86,7 +87,9 @@ def page_ranges(pages):
 
 
 def inspect_pdf(data):
+    check_size(data)
     with fitz.open(stream=data, filetype='pdf') as doc:
+        check_document(doc)
         if doc.needs_pass:
             raise ValueError('PDF terkunci. Unggah salinan yang tidak dilindungi kata sandi.')
         if doc.page_count == 0:

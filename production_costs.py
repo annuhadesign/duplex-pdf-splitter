@@ -7,17 +7,8 @@ from decimal import Decimal, ROUND_CEILING
 
 COST_KEY = 'production_costs'
 COVERAGE_LEVELS = (20, 40, 60, 80, 100)
-PAPERS = ('HVS 70', 'BP 57')
-# Ukuran jadi dalam mm; luas A3 standar, bukan A3+.
-PAGE_SIZES = {
-    'A5': (148, 210), 'Unesco': (155, 230),
-    'B5 ISO': (176, 250), 'B5 JIS': (182, 257), 'A4': (210, 297),
-}
+from catalog import PAGE_SIZES, size_family, normalize_catalog, optional_amount, finishing_components
 A3_AREA = 297 * 420
-PAPER_COSTS = {
-    'A5': (24, 30), 'Unesco': (28, 37),
-    'B5 ISO': (42, 47), 'B5 JIS': (42, 47), 'A4': (44, 60),
-}
 
 
 def coverage_level(value):
@@ -28,71 +19,36 @@ def coverage_level(value):
     return int((Decimal(str(value)) / 20).to_integral_value(rounding=ROUND_CEILING)) * 20
 
 
-def toner_rate_for_size(size, a3_rate=491.0):
+def toner_rate_for_size(size, a3_rate):
     """Biaya toner 100% luas ukuran jadi; level cakupan diterapkan sekali di HPP."""
     from decimal import Decimal
     width, height = PAGE_SIZES[size]
     return float(Decimal(str(a3_rate)) * width * height / A3_AREA)
 
 
-DEFAULT_COSTS = {
-    'schema_version': 3,
-    'toner_a3_100': 491.0,
-    'bw_toner_per_page': 25.0,
-    'finishing': 6000,
-    'rates': {
-        size: {
-            paper: {'paper': prices[i], 'bw_toner': 25.0,
-                    'color_toner': toner_rate_for_size(size),
-                    'coverage_toner_100': toner_rate_for_size(size)}
-            for i, paper in enumerate(PAPERS)
-        }
-        for size, prices in PAPER_COSTS.items()
-    },
-}
-
-
 def get_costs(config):
-    """Migrasi biaya toner flat ke luas A3; kertas/finishing admin tetap dipakai.
-
-    B5 lama menjadi sumber biaya kertas B5 ISO dan JIS. Arsip tarif tetap
-    di config['prices'] tidak disentuh. Konfigurasi asli tidak dimutasi.
-    """
-    costs = deepcopy(config.get(COST_KEY, DEFAULT_COSTS))
+    """Normalize stored values only. No public numerical production defaults."""
+    costs = deepcopy(config.get(COST_KEY) or {})
     costs.pop('c70_margin_pct', None)
     if costs.get('schema_version', 1) < 3:
-        costs['toner_a3_100'] = 491.0
-        costs['bw_toner_per_page'] = 25.0
-    costs.setdefault('toner_a3_100', 491.0)
-    costs.setdefault('bw_toner_per_page', 25.0)
-    costs.setdefault('finishing', 6000)
-    _decimal_amount(costs['toner_a3_100'], 'Toner A3 100%')
-    _decimal_amount(costs['bw_toner_per_page'], 'Toner BW per halaman')
-    old_rates = costs.get('rates', {})
-    normalized = {}
-    for size, paper_defaults in PAPER_COSTS.items():
-        source = old_rates.get(size, old_rates.get('B5', {}) if size.startswith('B5') else {})
-        color_rate = toner_rate_for_size(size, costs['toner_a3_100'])
-        normalized[size] = {}
-        for index, paper in enumerate(PAPERS):
-            old = source.get(paper, {})
-            normalized[size][paper] = {
-                'paper': old.get('paper', paper_defaults[index]),
-                'bw_toner': costs['bw_toner_per_page'],
-                'color_toner': color_rate,
-                'coverage_toner_100': color_rate,
-            }
-    costs['rates'] = normalized
-    costs['schema_version'] = 3
+        # Earlier versions used unrelated flat toner rates. Require explicit A3/BW input.
+        costs.setdefault('toner_a3_100', None)
+        costs.setdefault('bw_toner_per_page', None)
+    for key in ('toner_a3_100', 'bw_toner_per_page', 'finishing'):
+        costs.setdefault(key, None)
+    for key, label in [('toner_a3_100','Toner A3 100%'), ('bw_toner_per_page','Toner BW')]:
+        if costs[key] is not None:
+            _decimal_amount(costs[key], label)
+    costs.setdefault('legacy_enabled', True)
+    costs['catalog'] = normalize_catalog(costs)
+    costs['rates'] = {size: {
+        paper: {'paper': entry['rates'][size], 'bw_toner': costs['bw_toner_per_page'],
+                'color_toner': toner_rate_for_size(size, costs['toner_a3_100']) if costs['toner_a3_100'] is not None else None,
+                'coverage_toner_100': toner_rate_for_size(size, costs['toner_a3_100']) if costs['toner_a3_100'] is not None else None}
+        for paper, entry in costs['catalog']['papers'].items() if entry['active']}
+        for size in PAGE_SIZES}
+    costs['schema_version'] = 4
     return costs
-
-
-def size_family(size):
-    text = str(size).upper()
-    if text.startswith('B5'):
-        return 'B5 JIS' if 'JIS' in text else 'B5 ISO'
-    token = text.split()[0] if text.split() else ''
-    return {'UNESCO': 'Unesco', 'A5': 'A5', 'A4': 'A4'}.get(token)
 
 
 def _decimal_amount(value, label):
@@ -110,20 +66,18 @@ def _amount(value, label, optional=False):
 
 
 def validate_costs(costs):
-    try:
-        normalized = get_costs({COST_KEY: costs})
-        _amount(normalized['finishing'], 'HPP finishing')
-        for size in PAPER_COSTS:
-            for paper in PAPERS:
-                rate = normalized['rates'][size][paper]
-                _amount(rate['paper'], f'Kertas {size} {paper}')
-                _decimal_amount(rate['bw_toner'], f'Toner BW {size}')
-                _decimal_amount(rate['coverage_toner_100'], f'Toner warna {size}')
-    except (KeyError, TypeError, AttributeError) as exc:
-        raise ValueError('Struktur tabel HPP belum lengkap.') from exc
+    normalized = get_costs({COST_KEY: costs})
+    _decimal_amount(normalized['toner_a3_100'], 'Toner A3 100%')
+    _decimal_amount(normalized['bw_toner_per_page'], 'Toner BW per halaman')
+    optional_amount(normalized['finishing'], 'HPP finishing lama')
+    if not isinstance(normalized['legacy_enabled'], bool):
+        raise ValueError('Status paket lama tidak valid.')
+    if not any(row['active'] and any(v is not None for v in row['rates'].values())
+               for row in normalized['catalog']['papers'].values()):
+        raise ValueError('Isi setidaknya satu tarif kertas aktif.')
 
 
-def calculate_production(config, size, paper, qty, color, bw, sales_total, *, page_coverage=None, color_pages=None):
+def calculate_production(config, size, paper, qty, color, bw, sales_total, *, page_coverage=None, color_pages=None, binding="Soft Cover", cover=None, lamination=None):
     """sales_total: subtotal cetak SETELAH diskon, tanpa jasa penyesuaian.
 
     Tanpa page_coverage, tarif tetap dan klasifikasi cetak akhir tetap berlaku.
@@ -142,8 +96,11 @@ def calculate_production(config, size, paper, qty, color, bw, sales_total, *, pa
     family = size_family(size)
     missing = []
     rate = costs['rates'].get(family, {}).get(paper)
-    if rate is None:
-        missing.append(f'Tarif HPP {size} / {paper}')
+    if rate is None or rate['paper'] is None:
+        raise ValueError('Kertas isi belum tersedia untuk ukuran ini. Hubungi admin.')
+    finish_components = finishing_components(costs, size, binding, cover, lamination, color + bw)
+    finish = sum(row['unit'] for row in finish_components)
+    finish_rows = [dict(row, pages=None, rate=row['unit'], total=row['unit'] * qty) for row in finish_components]
     if page_coverage is not None:
         total_pages = color + bw
         if set(page_coverage) != set(range(1, total_pages + 1)):
@@ -167,7 +124,6 @@ def calculate_production(config, size, paper, qty, color, bw, sales_total, *, pa
         paper_unit = Decimal(str(rate['paper'])) * total_pages if rate else None
         toner_unit = Decimal(str(toner_rate)) * pricing_equivalent if rate else None
         toner_raw_unit = Decimal(str(toner_rate)) * equivalent if rate else None
-        finish = costs['finishing'] if total_pages else 0
         bw_toner_unit = Decimal(str(rate['bw_toner'])) * bw_pages if rate else None
         unit_decimal = paper_unit + toner_unit + bw_toner_unit + Decimal(str(finish)) if rate else None
         raw_unit_decimal = paper_unit + toner_raw_unit + bw_toner_unit + Decimal(str(finish)) if rate else None
@@ -180,8 +136,7 @@ def calculate_production(config, size, paper, qty, color, bw, sales_total, *, pa
              'unit': float(paper_unit) if rate else None, 'total': float(paper_unit * qty) if rate else None},
             {'label': 'Toner warna (luas ukuran × level cakupan)', 'pages': None, 'rate': toner_rate,
              'unit': float(toner_unit) if rate else None, 'total': float(toner_unit * qty) if rate else None},
-            {'label': 'Finishing + operasional', 'pages': None, 'rate': finish,
-             'unit': finish, 'total': finish * qty},
+            *finish_rows,
         ]
         if bw_pages:
             rows.insert(2, {'label': 'Toner mesin BW', 'pages': bw_pages,
@@ -190,6 +145,7 @@ def calculate_production(config, size, paper, qty, color, bw, sales_total, *, pa
                             'total': float(bw_toner_unit * qty) if rate else None})
         return {
             'complete': not missing, 'missing': missing, 'rows': rows,
+            'finishing_cost': finish, 'finishing_components': finish_components,
             'unit_cost': unit_cost, 'total_cost': total_cost,
             'sales_total': sales_total, 'sales_unit': sales_total / qty,
             'profit_total': profit, 'profit_unit': profit / qty if rate else None,
@@ -219,16 +175,14 @@ def calculate_production(config, size, paper, qty, color, bw, sales_total, *, pa
                 'unit': unit, 'total': None if unit is None else unit * qty}
 
     rows = [line('Isi BW', bw, bw_rate), line('Isi warna', color, color_rate)]
-    # Tidak ada biaya produksi sebelum halaman dihitung.
-    finish = costs['finishing'] if color + bw else 0
-    rows.append({'label': 'Finishing + operasional', 'pages': None,
-                 'rate': finish, 'unit': finish, 'total': finish * qty})
+    rows.extend(finish_rows)
     complete = not missing
     unit_cost = sum(row['unit'] for row in rows) if complete else None
     total_cost = unit_cost * qty if complete else None
     profit = sales_total - total_cost if complete else None
     return {
         'complete': complete, 'missing': missing, 'rows': rows,
+        'finishing_cost': finish, 'finishing_components': finish_components,
         'unit_cost': unit_cost, 'total_cost': total_cost,
         'sales_total': sales_total, 'sales_unit': sales_total / qty,
         'profit_total': profit, 'profit_unit': profit / qty if complete else None,

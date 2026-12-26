@@ -4,20 +4,12 @@ from decimal import Decimal, InvalidOperation, ROUND_CEILING
 from production_costs import calculate_production
 
 PRICING_KEY = 'pricing_policy'
-DEFAULT_VOLUME_TIERS = [
-    {'minimum': qty, 'discount': discount}
-    for qty, discount in [(1, 0), (5, 2), (10, 3), (25, 5), (50, 8),
-                          (100, 10), (200, 12), (300, 14), (500, 17),
-                          (750, 19), (1000, 20)]
-]
 DEFAULT_POLICY = {
-    'schema_version': 2,
-    'bw_margin_pct': 40.0,
-    'c70_margin_pct': 50.0,
-    'mixed_margin_pct': 45.0,
-    'minimum_margin_pct': 25.0,
-    'volume_discounts_enabled': True,
-    'volume_tiers': DEFAULT_VOLUME_TIERS,
+    'schema_version': 3,
+    'bw_margin_pct': None, 'c70_margin_pct': None, 'mixed_margin_pct': None,
+    'minimum_margin_pct': None,
+    'volume_discounts_enabled': False,
+    'volume_tiers': [{'minimum': 1, 'discount': 0}],
 }
 ROUTE_LABELS = {'bw': 'Full hitam putih', 'c70': 'Full warna', 'mixed': 'Sebagian warna'}
 
@@ -34,12 +26,20 @@ def number(value, label):
         raise ValueError(f'{label} harus angka yang valid.') from exc
 
 
-def get_policy(config):
+def policy_draft(config):
     source = config.get(PRICING_KEY, {})
     if not isinstance(source, dict):
         raise ValueError('Pengaturan margin tidak valid.')
     policy = deepcopy(DEFAULT_POLICY)
     policy.update(source)
+    return policy
+
+
+def get_policy(config):
+    policy = policy_draft(config)
+    required = ('bw_margin_pct', 'c70_margin_pct', 'mixed_margin_pct', 'minimum_margin_pct', 'volume_discounts_enabled', 'volume_tiers')
+    if not all(key in (config.get(PRICING_KEY) or {}) for key in required):
+        raise ValueError('Kebijakan margin atau diskon belum lengkap.')
     minimum = number(policy['minimum_margin_pct'], 'Margin minimum')
     if not 0 <= minimum < 100:
         raise ValueError('Margin minimum harus 0 hingga kurang dari 100%.')
@@ -69,20 +69,20 @@ def get_policy(config):
     if any(b['discount'] < a['discount'] for a, b in zip(normalized, normalized[1:])):
         raise ValueError('Diskon tidak boleh menurun ketika jumlah cetak bertambah.')
     policy['volume_tiers'] = normalized
-    policy['schema_version'] = 2
+    policy['schema_version'] = 3
     return policy
 
 
 def validate_pricing(config):
     get_policy(config)
     for key in ('simplex', 'hardcover'):
-        if number(config.get(key, 1), f'Pengali {key}') < 1:
+        if number(config.get(key), f'Pengali {key}') < 1:
             raise ValueError('Pengali harga simplex dan hardcover minimal 1 agar tidak menurunkan target margin.')
 
 
 def calculate_margin(config, size, paper, mode, binding, qty, color, bw,
                      override=None, full_color_complexity_mode=False,
-                     page_toner_pcts=None, color_pages_list=None, print_route=None):
+                     page_toner_pcts=None, color_pages_list=None, print_route=None, cover=None, lamination=None):
     """Return harga sebelum pembulatan; finalisasi selalu via with_special_discount.
 
     Tarif tetap lama tidak dipakai. Jenjang oplah berlaku saat finalisasi harga.
@@ -108,21 +108,32 @@ def calculate_margin(config, size, paper, mode, binding, qty, color, bw,
             raise ValueError('Daftar halaman warna diperlukan untuk menghitung HPP sebagian warna.')
         color_pages_list = []
     hpp = calculate_production(config, size, paper, qty, color, bw, 0,
-                               page_coverage=coverage, color_pages=color_pages_list)
+                               page_coverage=coverage, color_pages=color_pages_list, binding=binding, cover=cover, lamination=lamination)
     if not hpp['complete']:
         raise ValueError('HPP belum lengkap: ' + '; '.join(hpp['missing']))
     policy = get_policy(config)
     target = number(policy[f'{route}_margin_pct'], 'Target margin')
     minimum = number(policy['minimum_margin_pct'], 'Margin minimum')
     cost = number(hpp['unit_cost'], 'HPP per eks')
-    finish_cost = sum((number(row['unit'], 'HPP finishing') for row in hpp['rows']
-                       if row['label'] == 'Finishing + operasional'), Decimal(0))
+    finish_cost = number(hpp['finishing_cost'], 'HPP finishing')
     content_cost = cost - finish_cost
     divisor = 1 - target / 100
-    content_factor = number(config.get('simplex', 1), 'Pengali simplex') if mode == 'Simplex (Satu Sisi)' else Decimal(1)
-    finish_factor = number(config.get('hardcover', 1), 'Pengali hardcover') if binding == 'Hard Cover' else Decimal(1)
+    content_factor = number(config.get('simplex'), 'Pengali simplex') if mode == 'Simplex (Satu Sisi)' else Decimal(1)
+    finish_factor = number(config.get('hardcover'), 'Pengali hardcover') if binding == 'Hard Cover' and cover is None else Decimal(1)
     content_price = content_cost / divisor * content_factor
-    finishing_price = finish_cost / divisor * finish_factor
+    sale_parts = []
+    finishing_price = Decimal(0)
+    for row in hpp['finishing_components']:
+        item_cost = number(row['unit'], 'HPP finishing')
+        override_sale = row.get('sale_override') if cover is not None else None
+        if override_sale is not None:
+            sale = number(override_sale, 'Tarif jual jilid')
+            if sale < item_cost / (1 - minimum / 100):
+                raise ValueError('Tarif jual jilid khusus belum memenuhi aturan harga. Hubungi admin.')
+        else:
+            sale = item_cost / divisor * finish_factor
+        finishing_price += sale
+        sale_parts.append({'label': row['label'], 'sale': float(sale)})
     raw = content_price + finishing_price
     floor = int((cost / (1 - minimum / 100)).to_integral_value(rounding=ROUND_CEILING))
     total_pages = color + bw
@@ -132,6 +143,7 @@ def calculate_margin(config, size, paper, mode, binding, qty, color, bw,
         'target_margin_pct': float(target), 'minimum_margin_pct': float(minimum),
         'hpp_unit': float(cost), 'hpp_total': float(cost * qty),
         'minimum_unit': floor, 'production': hpp,
+        'finishing_sale_parts': sale_parts, 'binding': binding, 'cover': cover, 'lamination': lamination,
         'volume_discounts_enabled': policy['volume_discounts_enabled'],
         'volume_tiers': policy['volume_tiers'], 'base_unit_raw': float(raw),
         'content_price': float(content_price),

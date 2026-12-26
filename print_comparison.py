@@ -63,7 +63,7 @@ def route_assignments(analysis, mode, split_method=SPLIT_CHOICES[0], *,
     return jobs
 
 
-def comparison_quotes(config, jobs, size, paper, mode, binding, qty, special_discount=0):
+def comparison_quotes(config, jobs, size, paper, mode, binding, qty, special_discount=0, *, cover=None, lamination=None):
     """Keep failures local to their route; never silently choose another route."""
     entries = {}
     for route in ROUTES:
@@ -74,7 +74,7 @@ def comparison_quotes(config, jobs, size, paper, mode, binding, qty, special_dis
                 base = calculate_margin(config, size, paper, mode, binding, qty,
                                         len(job['colors']), len(job['blacks']),
                                         page_toner_pcts=job['coverage'],
-                                        color_pages_list=job['colors'], print_route=effective_route(route, job))
+                                        color_pages_list=job['colors'], print_route=effective_route(route, job), cover=cover, lamination=lamination)
                 quote = with_special_discount(base, special_discount, qty, config['dp'])
             except (ValueError, KeyError, TypeError) as exc:
                 error = str(exc)

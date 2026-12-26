@@ -3,14 +3,7 @@ import time
 import fitz
 import numpy as np
 import streamlit as st
-
-PRICING_MATRIX = {
-    'Unesco (15.5 x 23 cm)': {'base_finishing_soft': 27000, 'HVS 70': {'warna': 600, 'bw': 160}, 'BP 57': {'warna': 650, 'bw': 200}},
-    'A5 (14.8 x 21 cm)': {'base_finishing_soft': 25000, 'HVS 70': {'warna': 500, 'bw': 150}, 'BP 57': {'warna': 550, 'bw': 180}},
-    'B5 ISO (17.6 x 25 cm)': {'base_finishing_soft': 30000, 'HVS 70': {'warna': 800, 'bw': 180}, 'BP 57': {'warna': 850, 'bw': 210}},
-    'B5 JIS (18.2 x 25.7 cm)': {'base_finishing_soft': 31000, 'HVS 70': {'warna': 900, 'bw': 190}, 'BP 57': {'warna': 950, 'bw': 220}},
-    'A4 (21 x 29.7 cm)': {'base_finishing_soft': 31000, 'HVS 70': {'warna': 1000, 'bw': 200}, 'BP 57': {'warna': 1100, 'bw': 250}},
-}
+from pdf_limits import check_size, check_document, check_render
 
 PRINT_CHOICES = ('Semua hitam-putih', 'Semua berwarna — Xerox C70', 'Campuran warna & hitam-putih')
 SPLIT_CHOICES = ('Deteksi otomatis', 'Pilih halaman sendiri')
@@ -30,7 +23,7 @@ def print_job_signature(data, choice, split_method, mode, sensitivity=25, min_pc
     return common + (split_method, mode, selection.strip(), roman, bool(pair))
 
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(show_spinner=False, scope="session", ttl=600, max_entries=4)
 def analyze_print_job(data, signature):
     """Penugasan mesin, PDF unduhan, dan cakupan HPP dari satu berkas."""
     total = get_pdf_page_count(data)
@@ -67,11 +60,11 @@ def analyze_print_job(data, signature):
 def format_rupiah(value):
     return f'Rp {int(round(value)):,}'.replace(',', '.')
 
-@st.cache_data(show_spinner=False)
+@st.cache_data(show_spinner=False, scope="session", ttl=600, max_entries=4)
 def get_pdf_page_count(file_bytes):
+    check_size(file_bytes)
     with fitz.open(stream=file_bytes, filetype='pdf') as doc:
-        if doc.needs_pass:
-            raise ValueError('PDF terkunci kata sandi. Unggah PDF tanpa kata sandi.')
+        check_document(doc)
         total = len(doc)
     if total < 1:
         raise ValueError('PDF tidak memiliki halaman.')
@@ -196,7 +189,7 @@ def add_duplex_pairs(selected_pages, total_pages):
             result.add(pair)
     return sorted(result)
 
-@st.cache_data(show_spinner='Memisahkan halaman PDF...')
+@st.cache_data(show_spinner='Memisahkan halaman PDF...', scope="session", ttl=600, max_entries=4)
 def split_pdf_by_pages(file_bytes, selected_pages, total_pages):
     doc = fitz.open(stream=file_bytes, filetype='pdf')
     selected_set = set(selected_pages)
@@ -228,7 +221,7 @@ def _color_histogram(pix):
     return histogram.tolist()
 
 
-@st.cache_data(show_spinner=False, max_entries=8)
+@st.cache_data(show_spinner=False, max_entries=8, scope="session", ttl=600)
 def analyze_pdf_pages(file_bytes, dpi=150, _show_progress=False):
     """Render each page once; retain coverage and color contrast histograms.
 
@@ -238,14 +231,15 @@ def analyze_pdf_pages(file_bytes, dpi=150, _show_progress=False):
     """
     if dpi < 1:
         raise ValueError('Parameter analisis area tidak valid.')
+    check_size(file_bytes)
     with fitz.open(stream=file_bytes, filetype='pdf') as doc:
-        if doc.needs_pass or not len(doc):
-            raise ValueError('PDF harus memiliki halaman dan tidak terkunci.')
+        check_document(doc)
         coverage, histograms, pixels = {}, {}, {}
         progress = st.progress(0.0, text=f'Menganalisis PDF · 0/{len(doc)} halaman') if _show_progress else None
         started = last_update = time.monotonic()
         try:
             for pno, page in enumerate(doc, start=1):
+                check_render(page, dpi)
                 pix = page.get_pixmap(dpi=dpi, colorspace=fitz.csRGB, alpha=False)
                 histogram = _color_histogram(pix)
                 count = pix.width * pix.height
@@ -277,14 +271,14 @@ def classify_pdf_pages(analysis, sens=25, min_pct=0.10):
     return sorted(pages)
 
 
-@st.cache_data(show_spinner='Mengukur area tercetak dan mendeteksi halaman warna...', max_entries=8)
+@st.cache_data(show_spinner='Mengukur area tercetak dan mendeteksi halaman warna...', max_entries=8, scope="session", ttl=600)
 def measure_printed_area(file_bytes, sens=25, min_pct=0.10, dpi=150):
     """Nonwhite area / rendered PDF page; each pixel counted only once."""
     analysis = analyze_pdf_pages(file_bytes) if dpi == 150 else analyze_pdf_pages(file_bytes, dpi)
     return classify_pdf_pages(analysis, sens, min_pct), analysis['coverage']
 
 
-@st.cache_data(show_spinner='Mendeteksi warna dan memisahkan PDF...')
+@st.cache_data(show_spinner='Mendeteksi warna dan memisahkan PDF...', scope="session", ttl=600, max_entries=4)
 def process_and_split_pdf(file_bytes, force_bw, sens, min_pct, mode, total_p):
     pure_color_pages, page_toner_pcts = measure_printed_area(file_bytes, sens, min_pct)
     if len(page_toner_pcts) != total_p:
